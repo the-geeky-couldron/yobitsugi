@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 — Unreleased
+## 1.1.0 — 2026-12-23
 
 The first release on PyPI since 0.1.8, so upgrading also brings in everything
 listed under 1.0.0, which was never published there.
