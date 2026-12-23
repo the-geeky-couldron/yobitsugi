@@ -1,155 +1,138 @@
 name: CI
 
-# Each check runs on its own worker node so they execute in parallel rather
-# than back-to-back. Linting and type-checking are Python-version-independent
-# (they only need one runner), but the test suite is matrixed across 3.11 /
-# 3.12 / 3.13 since real users hit it on all three.
-#
-# Job graph (every job below is a fan-out from the trigger — none of them
-# depend on each other, all run concurrently):
-#
-#     trigger ─┬─► lint        (1 worker)
-#              ├─► typecheck   (1 worker)
-#              ├─► tests-3.11  ┐
-#              ├─► tests-3.12  ├ (3 workers, matrix)
-#              ├─► tests-3.13  ┘
-#              ├─► smoke-3.11  ┐
-#              ├─► smoke-3.12  ├ (3 workers, matrix)
-#              └─► smoke-3.13  ┘
-
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  workflow_call: # publish.yml runs the same checks before a release
 
-# Opt JS actions onto Node 24 ahead of the June 2026 forced cutover.
-# See: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+permissions:
+  contents: read
 
-# Cancel older runs on the same branch when a newer commit lands. Saves CI
-# minutes when you push twice in a row.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
-  # ──────────────────────────────────────────────────────────────────────────
-  # Lint (ruff) — Python-version-independent. One runner, not three.
-  # ──────────────────────────────────────────────────────────────────────────
   lint:
-    name: Lint (ruff)
+    name: Lint and types
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install ruff
-        run: |
-          python -m pip install --upgrade pip
-          pip install ruff
-
-      - name: ruff check
-        run: ruff check yobitsugi
-
-  # ──────────────────────────────────────────────────────────────────────────
-  # Type check (mypy) — also Python-version-independent. One runner.
-  # ──────────────────────────────────────────────────────────────────────────
-  typecheck:
-    name: Type check (mypy)
-    runs-on: ubuntu-latest
-    # mypy used to be advisory (continue-on-error). The codebase is now clean
-    # under `mypy yobitsugi --ignore-missing-imports`, so a regression here
-    # gates the merge. types-PyYAML and types-requests come in via the dev
-    # extras so the bare `import yaml` / `import requests` don't need
-    # `# type: ignore` comments any more.
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: ruff check --output-format=github .
+      - run: ruff format --check .
+      - run: mypy yobitsugi
+      - run: python scripts/sync_skill.py --check
 
-      - name: Install package + dev deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: mypy
-        run: mypy yobitsugi --ignore-missing-imports
-
-  # ──────────────────────────────────────────────────────────────────────────
-  # Test suite — actually depends on Python version, so matrixed across 3.
-  # Each matrix slot is its own worker node.
-  # ──────────────────────────────────────────────────────────────────────────
-  tests:
-    name: Tests (py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+  test:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        os: [ubuntu-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+        include:
+          - { os: macos-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.11" }
+          - { os: windows-latest, python: "3.14" }
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: ${{ matrix.python-version }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
           cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      # The coverage threshold is fail_under in pyproject.toml.
+      - run: pytest -m "not integration" --cov --cov-report=term
 
-      - name: Install package + dev deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: pytest
-        run: |
-          if [ -d tests ] && [ -n "$(ls tests/*.py 2>/dev/null)" ]; then
-            pytest -v
-          else
-            echo "No tests yet — skipping."
-          fi
-
-  # ──────────────────────────────────────────────────────────────────────────
-  # Smoke test the CLI — also matrixed since import-time / entrypoint issues
-  # do sometimes vary by Python version. Separate from `tests` so a unit-test
-  # failure doesn't mask a packaging regression.
-  # ──────────────────────────────────────────────────────────────────────────
-  smoke:
-    name: Smoke (py${{ matrix.python-version }})
+  integration:
+    name: Real scanners
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: ${{ matrix.python-version }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
           cache: pip
-
-      - name: Install package
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - run: pip install -e ".[dev]"
+      - name: Install the scanners the way users do
         run: |
-          python -m pip install --upgrade pip
-          pip install -e .
+          yobitsugi install-scanners
+          yobitsugi bootstrap
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: pytest -m integration -v
+        env:
+          # Fail, rather than skip, if any of these is missing.
+          YOBITSUGI_REQUIRE_SCANNERS: bandit,semgrep,pip-audit,osv-scanner,npm-audit,flawfinder,shellcheck,hadolint,eslint,zizmor,gosec,trufflehog
 
-      - name: yobitsugi version
-        run: yobitsugi version
+  package:
+    name: Build and install
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the version comes from git tags
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.11
+            3.14
+      - run: pipx run build
+      - run: pipx run twine check --strict dist/*
+      - name: Install the wheel into clean environments and use it
+        run: |
+          for v in 3.11 3.14; do
+            "python$v" -m venv "$RUNNER_TEMP/env$v"
+            "$RUNNER_TEMP/env$v/bin/pip" install --quiet dist/*.whl
+            cd "$RUNNER_TEMP"
+            "env$v/bin/yobitsugi" version
+            "env$v/bin/yobitsugi" list-scanners
+            HOME="$RUNNER_TEMP/home$v" "env$v/bin/yobitsugi" install --platform claude
+            cd "$GITHUB_WORKSPACE"
+          done
+      - name: Our own dependencies have no known vulnerabilities
+        run: |
+          "$RUNNER_TEMP/env3.14/bin/pip" install --quiet --upgrade pip
+          "$RUNNER_TEMP/env3.14/bin/pip-audit" --skip-editable
 
-      - name: yobitsugi list-platforms
-        run: yobitsugi list-platforms
-
-      - name: yobitsugi list-scanners
-        run: yobitsugi list-scanners
+  ci-ok:
+    # The one check to require in branch protection.
+    name: ci-ok
+    if: always()
+    needs: [lint, test, integration, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
+        env:
+          RESULTS: ${{ toJSON(needs) }}

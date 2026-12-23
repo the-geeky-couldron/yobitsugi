@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/the-geeky-couldron/yobitsugi/security/advisories/new
+    about: Please don't open a public issue for a security problem in yobitsugi.
