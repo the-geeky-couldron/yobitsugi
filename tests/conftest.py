@@ -1,4 +1,5 @@
 """Shared pytest fixtures for the yobitsugi test suite."""
+
 from __future__ import annotations
 
 import json
@@ -47,7 +48,7 @@ def sample_finding() -> dict:
         "confidence": "HIGH",
         "title": "hardcoded_sql_expressions",
         "description": "Possible SQL injection via string-based query construction.",
-        "code_snippet": "query = f\"SELECT * FROM users WHERE id = {user_id}\"",
+        "code_snippet": 'query = f"SELECT * FROM users WHERE id = {user_id}"',
         "cwe": ["CWE-89"],
         "references": [],
         "remediation_hint": None,
@@ -83,9 +84,15 @@ def fake_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _clean_llm_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Strip LLM-related env vars so tests don't pick up the developer's keys."""
     for var in (
-        "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY",
-        "VULN_FIXER_PROVIDER", "VULN_FIXER_MODEL", "VULN_FIXER_BASE_URL",
-        "OPENAI_COMPATIBLE_API_KEY", "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "VULN_FIXER_PROVIDER",
+        "VULN_FIXER_MODEL",
+        "VULN_FIXER_BASE_URL",
+        "OPENAI_COMPATIBLE_API_KEY",
+        "OPENAI_BASE_URL",
     ):
         monkeypatch.delenv(var, raising=False)
     yield

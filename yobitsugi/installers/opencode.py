@@ -2,6 +2,7 @@
 
 OpenCode reads command markdown files from ~/.opencode/commands/ or .opencode/commands/.
 """
+
 from __future__ import annotations
 
 from pathlib import Path

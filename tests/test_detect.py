@@ -1,4 +1,5 @@
 """Unit tests for yobitsugi.core.detect — language detection."""
+
 from __future__ import annotations
 
 import json
@@ -106,3 +107,34 @@ class TestDetectMain:
         out.mkdir()
         rc = detect.main(["--root", str(tmp_path / "nope"), "--out", str(out)])
         assert rc != 0
+
+
+class TestModernFormats:
+    @pytest.mark.parametrize(
+        ("path", "content", "expected"),
+        [
+            ("a.mts", "", {"TypeScript"}),
+            ("a.vue", "", {"Vue"}),
+            ("a.kt", "", {"Kotlin"}),
+            ("a.swift", "", {"Swift"}),
+            ("App.csproj", "", {"C#"}),
+            ("a.dart", "", {"Dart"}),
+            ("a.exs", "", {"Elixir"}),
+            ("main.tf", "", {"Terraform"}),
+            ("uv.lock", "", {"Python"}),
+            ("Containerfile", "", {"Docker"}),
+            ("Dockerfile.prod", "", {"Docker"}),
+            (".github/workflows/ci.yml", "on: push", {"YAML", "GitHub Actions"}),
+            ("k8s/app.yaml", "apiVersion: v1\nkind: Pod\n", {"YAML", "Kubernetes"}),
+            ("config.yaml", "a: 1", {"YAML"}),
+        ],
+    )
+    def test_detected(self, tmp_path: Path, path: str, content: str, expected: set[str]) -> None:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(content)
+        assert set(detect.detect(tmp_path)[0]) == expected
+
+    def test_workspace_inside_repo_is_skipped(self, tmp_path: Path) -> None:
+        (tmp_path / "ws").mkdir()
+        (tmp_path / "ws" / "a.py").write_text("")
+        assert detect.detect(tmp_path, extra_skip=[tmp_path / "ws"])[0] == {}

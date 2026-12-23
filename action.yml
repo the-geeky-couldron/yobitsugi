@@ -1,0 +1,104 @@
+name: yobitsugi security scan
+description: Scan a repository with SAST, dependency and secret scanners, and report to the Security tab.
+author: the-geeky-couldron
+branding:
+  icon: shield
+  color: orange
+
+inputs:
+  path:
+    description: Directory to scan, relative to the workspace.
+    default: "."
+  fail-on:
+    description: "Fail if there are findings at or above this severity: critical, high, medium, low, or never."
+    default: high
+  strict:
+    description: Also fail if a scanner could not complete.
+    default: "false"
+  with-scanners:
+    description: Space-separated opt-in scanners to add, e.g. "checkov".
+    default: ""
+  upload-sarif:
+    description: 'Upload results to the Security tab. Needs "security-events: write".'
+    default: "false"
+
+outputs:
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ steps.scan.outputs.sarif }}
+  html-file:
+    description: Path of the HTML report.
+    value: ${{ steps.scan.outputs.html }}
+
+runs:
+  using: composite
+  steps:
+    - id: python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+        update-environment: false
+
+    - id: scan
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+        ACTION_DIR: ${{ github.action_path }}
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        STRICT: ${{ inputs.strict }}
+        WITH_SCANNERS: ${{ inputs.with-scanners }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        dir=$(mktemp -d "$RUNNER_TEMP/yobitsugi.XXXXXX")
+        "$PYTHON" -m venv "$dir/env"
+        # The action is checked out without git tags, which the version comes from.
+        version=0.0.0+action
+        if [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then version=${ACTION_REF#v}; fi
+        SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$dir/env/bin/pip" install --quiet --disable-pip-version-check "$ACTION_DIR"
+        yobitsugi="$dir/env/bin/yobitsugi"
+
+        args=(--ephemeral-tools --out "$dir/results")
+        if [ "$FAIL_ON" != never ]; then args+=(--fail-on "$FAIL_ON"); fi
+        if [ "$STRICT" = true ]; then args+=(--strict); fi
+        if [ -n "$WITH_SCANNERS" ]; then
+          read -ra extra <<< "$WITH_SCANNERS"
+          args+=(--with "${extra[@]}")
+        fi
+        code=0
+        "$yobitsugi" scan "$SCAN_PATH" "${args[@]}" || code=$?
+        echo "code=$code" >> "$GITHUB_OUTPUT"
+        # 3: findings, 4: a scanner failed. Both still have a report; anything else has not.
+        case "$code" in 0|3|4) ;; *) exit "$code" ;; esac
+
+        "$yobitsugi" report "$dir/results" --format html --output "$dir/report.html"
+        "$yobitsugi" report "$dir/results" --format sarif --output "$dir/report.sarif"
+        # Results are relative to the scanned directory; GitHub wants them relative to the repo.
+        prefix=$(realpath --relative-to="$GITHUB_WORKSPACE" "$SCAN_PATH" 2>/dev/null || echo "$SCAN_PATH")
+        if [ "$prefix" != . ]; then
+          jq --arg p "$prefix/" \
+            '(.runs[].results[].locations[].physicalLocation.artifactLocation.uri) |= ($p | @uri | gsub("%2F"; "/")) + .' \
+            "$dir/report.sarif" > "$dir/moved.sarif"
+          mv "$dir/moved.sarif" "$dir/report.sarif"
+        fi
+        # A job summary may hold at most 1 MiB.
+        "$yobitsugi" report "$dir/results" --format markdown --output "$dir/report.md"
+        head -c 1000000 "$dir/report.md" >> "$GITHUB_STEP_SUMMARY"
+        echo "sarif=$dir/report.sarif" >> "$GITHUB_OUTPUT"
+        echo "html=$dir/report.html" >> "$GITHUB_OUTPUT"
+
+    - if: inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif }}
+        category: yobitsugi
+
+    - shell: bash
+      env:
+        CODE: ${{ steps.scan.outputs.code }}
+      run: |
+        case "$CODE" in
+          3) echo "::error::Findings at or above the fail-on severity. See the job summary." ;;
+          4) echo "::error::A scanner did not complete, so its area was not checked. See the job summary." ;;
+        esac
+        exit "$CODE"

@@ -1,0 +1,247 @@
+[
+ {
+  "ident": "artipacked",
+  "desc": "credential persistence through GitHub Actions artifacts",
+  "url": "https://docs.zizmor.sh/audits/#artipacked",
+  "determinations": {
+   "confidence": "Low",
+   "severity": "Medium",
+   "persona": "Regular"
+  },
+  "locations": [
+   {
+    "symbolic": {
+     "key": {
+      "Local": {
+       "verbatim_path": "/repo/.github/workflows/x.yml"
+      }
+     },
+     "annotation": "does not set persist-credentials: false",
+     "route": {
+      "route": [
+       {
+        "Key": "jobs"
+       },
+       {
+        "Key": "a"
+       },
+       {
+        "Key": "steps"
+       },
+       {
+        "Index": 0
+       }
+      ]
+     },
+     "feature_kind": "Normal",
+     "kind": "Primary"
+    },
+    "concrete": {
+     "location": {
+      "start_point": {
+       "row": 5,
+       "column": 8
+      },
+      "end_point": {
+       "row": 5,
+       "column": 33
+      },
+      "offset_span": {
+       "start": 81,
+       "end": 106
+      }
+     },
+     "feature": "uses: actions/checkout@v4",
+     "comments": []
+    }
+   }
+  ],
+  "ignored": false,
+  "fixes": [
+   {
+    "title": "set persist-credentials: false",
+    "key": {
+     "Local": {
+      "verbatim_path": "/repo/.github/workflows/x.yml"
+     }
+    },
+    "disposition": "unsafe"
+   }
+  ]
+ },
+ {
+  "ident": "template-injection",
+  "desc": "code injection via template expansion",
+  "url": "https://docs.zizmor.sh/audits/#template-injection",
+  "determinations": {
+   "confidence": "High",
+   "severity": "High",
+   "persona": "Regular"
+  },
+  "locations": [
+   {
+    "symbolic": {
+     "key": {
+      "Local": {
+       "verbatim_path": "/repo/.github/workflows/x.yml"
+      }
+     },
+     "annotation": "this step",
+     "route": {
+      "route": [
+       {
+        "Key": "jobs"
+       },
+       {
+        "Key": "a"
+       },
+       {
+        "Key": "steps"
+       },
+       {
+        "Index": 1
+       }
+      ]
+     },
+     "feature_kind": "Normal",
+     "kind": "Hidden"
+    },
+    "concrete": {
+     "location": {
+      "start_point": {
+       "row": 6,
+       "column": 8
+      },
+      "end_point": {
+       "row": 7,
+       "column": 0
+      },
+      "offset_span": {
+       "start": 115,
+       "end": 166
+      }
+     },
+     "feature": "run: echo \"${{ github.event.pull_request.title }}\"\n",
+     "comments": []
+    }
+   },
+   {
+    "symbolic": {
+     "key": {
+      "Local": {
+       "verbatim_path": "/repo/.github/workflows/x.yml"
+      }
+     },
+     "annotation": "may expand into attacker-controllable code",
+     "route": {
+      "route": [
+       {
+        "Key": "jobs"
+       },
+       {
+        "Key": "a"
+       },
+       {
+        "Key": "steps"
+       },
+       {
+        "Index": 1
+       },
+       {
+        "Key": "run"
+       }
+      ]
+     },
+     "feature_kind": {
+      "Subfeature": {
+       "after": 7,
+       "fragment": {
+        "Raw": "github.event.pull_request.title"
+       }
+      }
+     },
+     "kind": "Primary"
+    },
+    "concrete": {
+     "location": {
+      "start_point": {
+       "row": 6,
+       "column": 23
+      },
+      "end_point": {
+       "row": 6,
+       "column": 54
+      },
+      "offset_span": {
+       "start": 130,
+       "end": 161
+      }
+     },
+     "feature": "echo \"${{ github.event.pull_request.title }}\"",
+     "comments": []
+    }
+   },
+   {
+    "symbolic": {
+     "key": {
+      "Local": {
+       "verbatim_path": "/repo/.github/workflows/x.yml"
+      }
+     },
+     "annotation": "this run block",
+     "route": {
+      "route": [
+       {
+        "Key": "jobs"
+       },
+       {
+        "Key": "a"
+       },
+       {
+        "Key": "steps"
+       },
+       {
+        "Index": 1
+       },
+       {
+        "Key": "run"
+       }
+      ]
+     },
+     "feature_kind": "KeyOnly",
+     "kind": "Related"
+    },
+    "concrete": {
+     "location": {
+      "start_point": {
+       "row": 6,
+       "column": 8
+      },
+      "end_point": {
+       "row": 6,
+       "column": 11
+      },
+      "offset_span": {
+       "start": 115,
+       "end": 118
+      }
+     },
+     "feature": "run",
+     "comments": []
+    }
+   }
+  ],
+  "ignored": false,
+  "fixes": [
+   {
+    "title": "replace expression with environment variable",
+    "key": {
+     "Local": {
+      "verbatim_path": "/repo/.github/workflows/x.yml"
+     }
+    },
+    "disposition": "unsafe"
+   }
+  ]
+ }
+]

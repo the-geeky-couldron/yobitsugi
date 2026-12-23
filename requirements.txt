@@ -1,36 +1,10 @@
-# yobitsugi runtime requirements.
-#
-# This file mirrors the `[project] dependencies` block in pyproject.toml. The
-# wheel installs the same set automatically — you only need this file when:
-#   • a CI step prefers `pip install -r requirements.txt` over building the wheel
-#   • a downstream image needs an explicit, lock-friendly manifest
-#   • you want to install just the deps without yobitsugi itself
-#
-# Keep the two in sync. If you change a version bound here, change it in
-# pyproject.toml too (and vice-versa).
-
-# --- Core runtime ----------------------------------------------------------
-pyyaml>=6.0
-requests>=2.31
-rich>=13.0
-
-# --- Pip-installable scanners ---------------------------------------------
-# These are the scanners listed under `install.method: pip` in
-# yobitsugi/data/scanners.yaml. Non-pip scanners (eslint, gosec, brakeman,
-# shellcheck, trufflehog, …) are not Python packages and must be installed
-# through their own runtimes — yobitsugi prints install hints for those.
-# safety 3.2+ has a Click 8.2 incompat with Typer that breaks at import time
-# ("Parameter.make_metavar() missing 1 required positional argument: 'ctx'").
-# Pinning both into the known-good window until upstream catches up.
-bandit>=1.7
-safety>=3.0,<3.2
-click<8.2
-pip-audit>=2.7
-semgrep>=1.50
-flawfinder>=2.0
-
-# shellcheck-py ships the prebuilt shellcheck Haskell binary inside a Python
-# wheel — `pip install` puts the `shellcheck` executable on PATH, no system
-# package manager step. trufflehog is *not* on PyPI; install via
-# `yobitsugi bootstrap` (brew on macOS, apt on Debian/Ubuntu).
-shellcheck-py>=0.10
+# Runtime requirements, for tools that want a requirements file.
+# Must match [project.dependencies] in pyproject.toml (checked by tests/test_repo.py).
+bandit>=1.9.4
+defusedxml>=0.7.1
+flawfinder>=2.0.20
+pip-audit>=2.10
+pyyaml>=6.0.2
+rich>=13.7
+shellcheck-py>=0.11
+zizmor>=1.25

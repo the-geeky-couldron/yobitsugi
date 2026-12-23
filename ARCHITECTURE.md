@@ -14,13 +14,13 @@ output into one unified findings file.
 ┌────────────────────────────────────────────┐  ┌──────────────────────────┐
 │   The CLI binary (yobitsugi)               │  │   The skill (SKILL.md)   │
 │                                            │  │                          │
-│   detect → scan → parse                    │  │   summarise              │
-│   summary (render tables)                  │  │   propose diff           │
+│   detect → scan → parse → summary          │  │   summarise              │
+│   record / diff / report (fix tracking)    │  │   propose diff           │
 │   install / uninstall (skill files)        │  │   ask for approval       │
-│   install-scanners (managed venv)          │  │   apply with edit tool   │
-│                                            │  │   re-scan to validate    │
+│   install-scanners, bootstrap (tools)      │  │   apply with edit tool   │
+│                                            │  │   record, then re-scan   │
 │   Reads/writes JSON in a workspace dir.    │  │                          │
-│   No LLM, no network, no edits.            │  │   Runs in the host AI    │
+│   No LLM, no edits to the scanned repo.    │  │   Runs in the host AI    │
 │                                            │  │   editor's own runtime.  │
 └────────────────────────────────────────────┘  └──────────────────────────┘
 ```
@@ -28,19 +28,20 @@ output into one unified findings file.
 The CLI's pipeline writes JSON into a workspace directory at
 `~/.yobitsugi/<repo>-<timestamp>/`. The skill's pipeline reads that JSON,
 proposes diffs to the user, and edits files via the assistant's native
-edit tool. The chat transcript is the audit trail.
+edit tool. It records each decision with `yobitsugi record`, and
+`yobitsugi report` combines that log with a re-scan into the audit trail.
 
 ## CLI stages
 
 | Stage | Module | Reads | Writes |
 | --- | --- | --- | --- |
 | detect | `yobitsugi.core.detect` | repo root | `languages.json` |
-| scan | `yobitsugi.core.scan` | `languages.json`, `data/scanners.yaml` | `raw/*.json`, `scan_report.json` |
-| parse | `yobitsugi.core.parse` | `raw/*.json` | `findings.json` |
+| scan | `yobitsugi.core.scan` | `languages.json`, `data/scanners.yaml` | `raw/*`, `scan_report.json` |
+| parse | `yobitsugi.core.parse` | `raw/*` | `findings.json`, parse failures into `scan_report.json` |
+| snapshot, record, diff | `yobitsugi.core.fixes` | the files above | `scans/<n>/`, `fixes.json` |
+| report | `yobitsugi.core.report` | `scans/`, `fixes.json` | markdown / html / json / sarif |
 | summary | `yobitsugi.core.summary` | `findings.json`, `scan_report.json` | stdout (rich / markdown / json) |
 
-Every stage is callable as a Python function and as a standalone CLI
-entrypoint (`python -m yobitsugi.core.scan --workspace <ws> --root <repo>`).
 The `cmd_scan` function in `cli.py` chains detect → scan → parse → summary
 in-process. There's no orchestrator module — the chain is short enough that
 a five-line loop in the CLI handles it.
@@ -57,15 +58,18 @@ yobitsugi/
 ├── core/
 │   ├── detect.py       language detection (file extensions + filename map)
 │   ├── scan.py         runs scanners from the YAML registry
-│   ├── parse.py        ~17 per-scanner parsers → unified Finding schema
+│   ├── parse.py        per-scanner parsers → unified Finding schema, stable ids, merging
+│   ├── fixes.py        scan snapshots, fix log, and the outcome of every finding
+│   ├── report.py       fix report as markdown / html / json / sarif
 │   ├── summary.py      rich / markdown / json renderers for the workspace
-│   └── tools.py        managed-venv install paths + `ephemeral_tools_dir()` context manager
+│   └── tools.py        scanner installs (pip, verified binaries, eslint) + `ephemeral_tools_dir()`
 ├── data/               static reference content shipped with the package
 │   ├── SKILL.md               the runbook the host AI assistant follows — the *primary artifact*
 │   ├── scanners.yaml          scanner registry (per-language + cross-language)
-│   └── parser_recipes.md      how to add a new parser
+│   ├── eslint.config.mjs      security-only ESLint config, always used
+│   └── parser_recipes.md      how to add a scanner
 ├── templates/
-│   └── slash_command.md       same content as SKILL.md (sans Claude-style frontmatter),
+│   └── slash_command.md       generated from SKILL.md by scripts/sync_skill.py,
 │                              rendered into each non-Claude editor's plugin location
 └── installers/
     ├── base.py         Installer ABC + INSTALLERS registry + get_installer()
@@ -102,9 +106,13 @@ Those responsibilities moved into the host AI editor.
 | `yobitsugi detect-platforms` | Just the detected ones. |
 | `yobitsugi scan <path> [--ephemeral-tools]` | Detect → run scanners → parse to findings.json. The only scanning entrypoint. With `--ephemeral-tools`, the scanner venv is created in a tempdir and deleted when the command exits. |
 | `yobitsugi summary <ws> [--format rich\|markdown\|json]` | Render the workspace as tables for the host assistant to display. |
+| `yobitsugi record <ws> <id> --status … --summary …` | Log what was done about a finding. |
+| `yobitsugi diff <ws>` | Fixed / open / new since the first scan. |
+| `yobitsugi report <ws> [--format markdown\|html\|json\|sarif]` | How every finding was handled and verified. |
 | `yobitsugi findings <ws>` | Pretty-print or `--json` dump existing findings. |
 | `yobitsugi list-scanners` | Every scanner + install status. |
 | `yobitsugi install-scanners [--all]` | Persistent install of pip scanners into `~/.yobitsugi/tools/venv/`. |
+| `yobitsugi bootstrap [name …]` | Persistent install of trufflehog, osv-scanner, hadolint and eslint. |
 | `yobitsugi uninstall-scanners` | Wipe `~/.yobitsugi/tools/`. |
 | `yobitsugi version` | Print version. |
 
@@ -160,22 +168,8 @@ always `tools.VENV_DIR`. The existing modules all follow this.
 
 ### Add a scanner
 
-Edit `yobitsugi/data/scanners.yaml`:
-
-```yaml
-Python:
-  - name: my-new-tool
-    binary: my-new-tool
-    command: 'my-new-tool --json {root} > {out} || true'
-    output: json
-    install:
-      method: pip
-      package: my-new-tool
-```
-
-Then write a parser function in `yobitsugi/core/parse.py` — see
-`data/parser_recipes.md` for the contract. Register it in the `PARSERS`
-dict at the bottom of `parse.py`.
+A registry entry in `yobitsugi/data/scanners.yaml` and a parser in
+`yobitsugi/core/parse.py`. `yobitsugi/data/parser_recipes.md` walks through it.
 
 ### Add an AI assistant
 
@@ -185,6 +179,7 @@ Create `yobitsugi/installers/<name>.py`:
 from yobitsugi.installers.base import Installer, InstallResult, register
 from yobitsugi.installers.utils import load_template
 from pathlib import Path
+
 
 @register
 class MyAssistantInstaller(Installer):
@@ -215,8 +210,9 @@ codebase doesn't care.
 ## Test architecture
 
 The test suite lives in `tests/` and is organised one-file-per-module.
-Tests are hermetic by design: nothing touches the network, scanner
-binaries, or the developer's real `$HOME`.
+Unit tests are hermetic: nothing touches the network, scanner binaries, or the
+developer's real `$HOME`. The exception is `test_integration.py` (marker
+`integration`), which runs the real scanners against a generated vulnerable repo.
 
 | Seam | How it's isolated |
 | --- | --- |
@@ -225,8 +221,8 @@ binaries, or the developer's real `$HOME`.
 | Real repos | A `tmp_repo` fixture creates a one-commit git repo inside `tmp_path`. |
 | Scanner venv | `tests/test_tools.py` exercises both the persistent and `ephemeral_tools_dir()` paths in isolated `tmp_path` dirs. |
 
-The result is that `pytest` runs against the full CLI surface in a couple
-of seconds with no hidden global state.
+The unit suite runs against the full CLI surface in a few seconds with no hidden
+global state: `pytest -m "not integration"`.
 
 ## Design notes
 
@@ -244,9 +240,14 @@ Claude or GPT inside the editor would have just worked).
 require touching Python. Most additions are "this binary takes these flags,
 writes JSON to this path" — pure config.
 
-**Why ship `data/` with the wheel instead of fetching at runtime?**
-Offline-first. `yobitsugi scan` works without network. There's nothing
-network-bound left in the binary at all.
+**Why does every scanner have a status?** Silence is ambiguous: a clean repo and
+a crashed scanner both produce no findings. Exit codes and output are checked
+for each run, and `fixes.py` refuses to call a finding fixed unless every scanner
+that reported it completed the re-scan.
+
+**Why always use our own ESLint config?** The repo's config is code, and running
+it would execute the untrusted repo. It would also report style rules as
+vulnerabilities.
 
 **Why mutate `tools.TOOLS_DIR` for `--ephemeral-tools` instead of threading
 a path argument through every call site?** Because `scan.py`, `cli.py` and

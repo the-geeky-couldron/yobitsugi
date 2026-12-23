@@ -1,4 +1,5 @@
 """Unit tests for yobitsugi.installers — per-platform skill installation."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -54,9 +55,7 @@ class TestInstallResult:
 
 
 class TestClaudeInstaller:
-    def test_install_user_scope(
-        self, fake_home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_install_user_scope(self, fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         inst = get_installer("claude")
         result = inst.install(scope="user")
         target = fake_home / ".claude" / "skills" / "yobitsugi" / "SKILL.md"
@@ -65,7 +64,9 @@ class TestClaudeInstaller:
         assert target in result.installed_paths
 
     def test_install_project_scope(
-        self, fake_home: Path, tmp_path: Path,
+        self,
+        fake_home: Path,
+        tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         project = tmp_path / "project"
@@ -91,17 +92,13 @@ class TestClaudeInstaller:
 
 
 class TestIsPresent:
-    def test_returns_true_when_config_dir_exists(
-        self, fake_home: Path
-    ) -> None:
+    def test_returns_true_when_config_dir_exists(self, fake_home: Path) -> None:
         inst = get_installer("claude")
         # config_dir is ~/.claude — create it.
         (fake_home / ".claude").mkdir()
         assert inst.is_present() is True
 
-    def test_returns_false_when_config_dir_absent(
-        self, fake_home: Path
-    ) -> None:
+    def test_returns_false_when_config_dir_absent(self, fake_home: Path) -> None:
         inst = get_installer("claude")
         assert inst.is_present() is False
 
@@ -111,7 +108,10 @@ class TestAllInstallersWork:
 
     @pytest.mark.parametrize("name", sorted(INSTALLERS.keys()))
     def test_install_uninstall_roundtrip(
-        self, name: str, fake_home: Path, tmp_path: Path,
+        self,
+        name: str,
+        fake_home: Path,
+        tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.chdir(tmp_path)

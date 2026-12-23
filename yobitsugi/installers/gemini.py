@@ -2,6 +2,7 @@
 
 Gemini CLI looks for commands under ~/.gemini/commands/.
 """
+
 from __future__ import annotations
 
 from pathlib import Path

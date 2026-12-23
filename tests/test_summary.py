@@ -5,6 +5,7 @@ Newly introduced, etc.) when yobitsugi shipped a full `run` pipeline. That
 pipeline moved into the host AI assistant in v0.2 — the summary is now
 purely scan-side: findings, missing scanners, recommended next actions.
 """
+
 from __future__ import annotations
 
 import json
@@ -26,21 +27,55 @@ def ws_full(tmp_path: Path) -> Path:
     ws = tmp_path / "ws"
     ws.mkdir()
     findings = [
-        {"id": "a1", "tool": "bandit", "severity": "HIGH", "type": "SQL_INJECTION",
-         "file": "app.py", "line": 10, "title": "sqli", "description": "SQL injection"},
-        {"id": "b2", "tool": "semgrep", "severity": "MEDIUM", "type": "XSS",
-         "file": "view.py", "line": 22, "title": "xss", "description": "XSS"},
-        {"id": "c3", "tool": "safety", "severity": "CRITICAL", "type": "VULNERABLE_DEPENDENCY",
-         "file": None, "line": None, "title": "vuln pkg", "description": "CVE"},
+        {
+            "id": "a1",
+            "tool": "bandit",
+            "severity": "HIGH",
+            "type": "SQL_INJECTION",
+            "file": "app.py",
+            "line": 10,
+            "title": "sqli",
+            "description": "SQL injection",
+        },
+        {
+            "id": "b2",
+            "tool": "semgrep",
+            "severity": "MEDIUM",
+            "type": "XSS",
+            "file": "view.py",
+            "line": 22,
+            "title": "xss",
+            "description": "XSS",
+        },
+        {
+            "id": "c3",
+            "tool": "pip-audit",
+            "severity": "CRITICAL",
+            "type": "VULNERABLE_DEPENDENCY",
+            "file": None,
+            "line": None,
+            "title": "vuln pkg",
+            "description": "CVE",
+        },
     ]
     (ws / "findings.json").write_text(json.dumps(findings))
     scan_report = {
         "scanners": [
             {"name": "bandit", "status": "ok"},
-            {"name": "semgrep", "status": "skipped_missing_tool", "binary": "semgrep",
-             "install_method": "pip", "install_package": "semgrep"},
-            {"name": "eslint", "status": "skipped_missing_tool", "binary": "eslint",
-             "install_method": "npm", "install_hint": "npm install -g eslint"},
+            {
+                "name": "semgrep",
+                "status": "skipped_missing_tool",
+                "binary": "semgrep",
+                "install_method": "pip",
+                "install_package": "semgrep",
+            },
+            {
+                "name": "eslint",
+                "status": "skipped_missing_tool",
+                "binary": "eslint",
+                "install_method": "npm",
+                "install_hint": "npm install -g eslint",
+            },
         ],
     }
     (ws / "scan_report.json").write_text(json.dumps(scan_report))
@@ -90,8 +125,14 @@ class TestBuildSummary:
     def test_no_fix_or_validation_keys_in_totals(self, ws_full: Path) -> None:
         # Regression for the v0.2 trim: confirm none of the old keys leak in.
         s = build_summary(ws_full)
-        for key in ("applied", "rolled_back", "not_attempted",
-                    "fixed", "still_present", "newly_introduced"):
+        for key in (
+            "applied",
+            "rolled_back",
+            "not_attempted",
+            "fixed",
+            "still_present",
+            "newly_introduced",
+        ):
             assert key not in s["totals"], f"stale fix-side key {key!r} in totals"
 
 
@@ -132,8 +173,13 @@ class TestNextActions:
 class TestMarkdownRendering:
     def test_contains_core_headers(self, ws_full: Path) -> None:
         md = render_markdown(build_summary(ws_full))
-        for header in ("## Run totals", "## Findings by severity", "## Findings",
-                       "## Missing scanners", "## What next?"):
+        for header in (
+            "## Run totals",
+            "## Findings by severity",
+            "## Findings",
+            "## Missing scanners",
+            "## What next?",
+        ):
             assert header in md
 
     def test_markdown_tables_well_formed(self, ws_full: Path) -> None:
@@ -144,8 +190,13 @@ class TestMarkdownRendering:
 
     def test_no_fix_or_validation_columns(self, ws_full: Path) -> None:
         md = render_markdown(build_summary(ws_full))
-        for stale in ("Fix outcome", "Validation", "Newly introduced",
-                      "rolled back", "newly-introduced"):
+        for stale in (
+            "Fix outcome",
+            "Validation",
+            "Newly introduced",
+            "rolled back",
+            "newly-introduced",
+        ):
             assert stale not in md, f"stale fix-side column {stale!r} still in markdown"
 
     def test_no_findings_no_findings_table(self, tmp_path: Path) -> None:
@@ -159,10 +210,21 @@ class TestMarkdownRendering:
     def test_pipe_chars_in_titles_escaped(self, tmp_path: Path) -> None:
         ws = tmp_path / "ws"
         ws.mkdir()
-        (ws / "findings.json").write_text(json.dumps([{
-            "id": "x", "tool": "bandit", "severity": "HIGH", "type": "SQL_INJECTION",
-            "file": "app.py", "line": 1, "title": "a | b | c",
-        }]))
+        (ws / "findings.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "x",
+                        "tool": "bandit",
+                        "severity": "HIGH",
+                        "type": "SQL_INJECTION",
+                        "file": "app.py",
+                        "line": 1,
+                        "title": "a | b | c",
+                    }
+                ]
+            )
+        )
         md = render_markdown(build_summary(ws))
         # Pipes inside table cells must be escaped or they'd break the table layout.
         assert "a \\| b \\| c" in md

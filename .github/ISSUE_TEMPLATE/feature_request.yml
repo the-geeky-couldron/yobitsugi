@@ -1,0 +1,14 @@
+name: Feature or scanner request
+description: Suggest a scanner, language, assistant or improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+    validations: { required: true }
+  - type: textarea
+    id: scanner
+    attributes:
+      label: For a scanner
+      description: Link, licence, how it is installed, and a sample of its JSON output.

@@ -11,6 +11,7 @@ Each AI coding assistant has its own way of registering slash commands or skills
 The Installer abstraction handles the platform-specific paths and file formats so
 the rest of the codebase doesn't have to know about them.
 """
+
 from __future__ import annotations
 
 import shutil
@@ -22,6 +23,7 @@ from pathlib import Path
 @dataclass
 class InstallResult:
     """Result of an install operation."""
+
     platform: str
     installed_paths: list[Path]
     notes: str = ""
@@ -71,7 +73,7 @@ class Installer(ABC):
 
     def _write(self, path: Path, content: str) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
+        path.write_text(content, encoding="utf-8")
         return path
 
     def _remove(self, path: Path) -> Path | None:

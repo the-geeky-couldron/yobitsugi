@@ -9,17 +9,14 @@ Called automatically at the end of `yobitsugi scan` and on demand via
   3. Machine consumption — a JSON variant with the same data, for the assistant
      to drive its own next-action prompt.
 
-Yobitsugi became skill-first in v0.2: fix generation, apply, and validation
-live in the host AI assistant, not the CLI. So this summary no longer reports
-"fixes applied / rolled back / validated fixed / newly introduced" — those
-files (`applied.json`, `validation.json`) aren't written by `yobitsugi scan`
-anymore. The schema preserves the keys with zero values so any external
-caller that read them still parses cleanly, but the rendered output omits
-the zero-only rows.
+This is about the latest scan only. What happened to each finding since the first
+scan (fixed, still open, new) is core/fixes.py and `yobitsugi report`.
 """
+
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from collections import Counter
 from pathlib import Path
@@ -27,10 +24,13 @@ from typing import Any
 
 # `rich` is already a hard dependency declared in pyproject.toml.
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
+from yobitsugi.core.parse import SEVERITY_ORDER
+from yobitsugi.core.report import md, md_code
+
 SEVERITY_COLOR = {
     "CRITICAL": "bold red",
     "HIGH": "red",
@@ -50,35 +50,34 @@ def _read_json(path: Path) -> Any | None:
         return None
 
 
+def _dependency_location(f: dict) -> str:
+    if not f.get("package"):
+        return ""
+    return f"{f['package']} ({f['manifest']})" if f.get("manifest") else f["package"]
+
+
 def build_summary(workspace: Path) -> dict:
-    """Aggregate findings + scan_report into one structured dict.
-
-    The output is the single source of truth for both the rich/markdown
-    renderers below and the `--json` CLI flag. Every field is JSON-safe.
-
-    Skill-first: this no longer reads applied.json / validation.json — those
-    aren't written by the CLI any more. The fix/apply/validate loop lives in
-    the host AI assistant. Findings carry no `outcome` or `validation` field
-    in the new schema; the assistant tracks per-fix state in the chat
-    transcript instead.
-    """
+    """Aggregate findings + scan_report into one JSON-safe dict for all renderers."""
     findings = _read_json(workspace / "findings.json") or []
     scan_report = _read_json(workspace / "scan_report.json") or {}
 
     finding_rows: list[dict] = []
     for f in findings:
-        finding_rows.append({
-            "id": f.get("id", ""),
-            "severity": f.get("severity", "UNKNOWN"),
-            "type": f.get("type", "OTHER"),
-            "tool": f.get("tool", "?"),
-            "file": f.get("file") or "—",
-            "line": f.get("line"),
-            "title": f.get("title", "") or (f.get("description") or "")[:80],
-            "description": f.get("description", ""),
-            "code_snippet": f.get("code_snippet", ""),
-            "rule_id": f.get("rule_id", ""),
-        })
+        finding_rows.append(
+            {
+                "id": f.get("id", ""),
+                "severity": f.get("severity", "UNKNOWN"),
+                "type": f.get("type", "OTHER"),
+                "tool": f.get("tool", "?"),
+                "file": f.get("file") or _dependency_location(f) or "—",
+                "line": f.get("line"),
+                "title": f.get("title", "") or (f.get("description") or "")[:80],
+                "description": f.get("description", ""),
+                "code_snippet": f.get("code_snippet", ""),
+                "rule_id": f.get("rule_id", ""),
+                "remediation_hint": f.get("remediation_hint"),
+            }
+        )
 
     counts_by_severity = Counter(r["severity"] for r in finding_rows)
     counts_by_type = Counter(r["type"] for r in finding_rows)
@@ -95,31 +94,37 @@ def build_summary(workspace: Path) -> dict:
         for s in scanner_reports
         if s.get("status") == "skipped_missing_tool"
     ]
-    scanner_status_counts = Counter(
-        s.get("status", "unknown") for s in scanner_reports
-    )
+    scanner_status_counts = Counter(s.get("status", "unknown") for s in scanner_reports)
 
-    actions = _suggest_actions(workspace, finding_rows, missing_scanners)
+    failed_scanners = [
+        {"name": s.get("name"), "error": s.get("error") or s.get("status")}
+        for s in scanner_reports
+        if s.get("status") in ("error", "timeout", "no_output")
+    ]
+    actions = _suggest_actions(
+        workspace,
+        finding_rows,
+        missing_scanners,
+        root=scan_report.get("root"),
+    )
 
     return {
         "workspace": str(workspace),
         "totals": {
             "findings": len(finding_rows),
-            "scanners_ok": scanner_status_counts.get("ok", 0),
-            "scanners_skipped_missing_tool": scanner_status_counts.get(
-                "skipped_missing_tool", 0
+            "scanners_ok": (
+                scanner_status_counts.get("ok", 0) + scanner_status_counts.get("clean", 0)
             ),
-            "scanners_errored": (
-                scanner_status_counts.get("error", 0)
-                + scanner_status_counts.get("timeout", 0)
-                + scanner_status_counts.get("no_output", 0)
-            ),
+            "scanners_not_applicable": scanner_status_counts.get("not_applicable", 0),
+            "scanners_skipped_missing_tool": scanner_status_counts.get("skipped_missing_tool", 0),
+            "scanners_errored": len(failed_scanners),
             "missing_scanners": len(missing_scanners),
         },
         "by_severity": dict(counts_by_severity),
         "by_type": dict(counts_by_type),
         "findings": finding_rows,
         "missing_scanners": missing_scanners,
+        "failed_scanners": failed_scanners,
         "next_actions": actions,
     }
 
@@ -128,32 +133,27 @@ def _suggest_actions(
     workspace: Path,
     findings: list[dict],
     missing_scanners: list[dict],
+    root: str | None = None,
 ) -> list[dict]:
-    """Produce a ranked list of {label, command, why} suggestions for the host
-    AI assistant to choose from.
-
-    Skill-first: there's no "rollback" or "commit the applied fixes" action
-    here, because the CLI no longer applies fixes — that's the assistant's job
-    via its own edit tool. The actions left here are the scan-side moves:
-    install missing scanners, hand the findings JSON over for the fix loop,
-    and re-scan to validate.
-    """
+    """Ranked {label, command, why} suggestions for the host AI assistant to offer."""
     actions: list[dict] = []
 
     auto_installable_missing = [m for m in missing_scanners if m.get("install_method") == "pip"]
     if auto_installable_missing:
         names = ", ".join(m["name"] for m in auto_installable_missing)
-        actions.append({
-            "label": f"Install {len(auto_installable_missing)} missing Python scanner(s) ({names})",
-            "command": "yobitsugi install-scanners",
-            "why": (
-                "These scanners aren't on PATH yet, so their findings were silently "
-                "missing from this run. Installing them into yobitsugi's isolated venv "
-                "lets the next scan see those issues. (Or pass --ephemeral-tools "
-                "next time and we'll do it in a throwaway venv.)"
-            ),
-            "priority": "high",
-        })
+        actions.append(
+            {
+                "label": f"Install {len(auto_installable_missing)} missing Python scanner(s) ({names})",
+                "command": "yobitsugi install-scanners",
+                "why": (
+                    "These scanners aren't on PATH yet, so their findings were silently "
+                    "missing from this run. Installing them into yobitsugi's isolated venv "
+                    "lets the next scan see those issues. (Or pass --ephemeral-tools "
+                    "next time and we'll do it in a throwaway venv.)"
+                ),
+                "priority": "high",
+            }
+        )
 
     manual_missing = [m for m in missing_scanners if m.get("install_method") != "pip"]
     if manual_missing:
@@ -161,41 +161,43 @@ def _suggest_actions(
             f"{m['name']} → {m.get('install_hint') or m.get('install_method') or 'manual'}"
             for m in manual_missing
         )
-        actions.append({
-            "label": f"Install {len(manual_missing)} non-Python scanner(s) via their own runtime",
-            "command": "# run each install hint by hand",
-            "why": (
-                "yobitsugi doesn't manage npm/go/gem/brew installs. Install commands: "
-                + hints
-            ),
-            "priority": "medium",
-        })
+        actions.append(
+            {
+                "label": f"Install {len(manual_missing)} non-Python scanner(s)",
+                "command": "# run each install hint by hand",
+                "why": ("These run outside yobitsugi's Python venv. Install commands: " + hints),
+                "priority": "medium",
+            }
+        )
 
     high_severity = [f for f in findings if f["severity"] in ("CRITICAL", "HIGH")]
     if high_severity:
-        actions.append({
-            "label": (
-                f"Walk the host AI assistant through the {len(high_severity)} CRITICAL/HIGH "
-                f"finding(s) and apply fixes interactively"
-            ),
-            "command": f"yobitsugi findings {workspace} --severity CRITICAL HIGH --json",
-            "why": (
-                "The skill instructs the assistant to read findings.json, propose a diff "
-                "per finding, ask before applying, and apply with its own edit tool."
-            ),
-            "priority": "high",
-        })
+        actions.append(
+            {
+                "label": (
+                    f"Walk the host AI assistant through the {len(high_severity)} CRITICAL/HIGH "
+                    f"finding(s) and apply fixes interactively"
+                ),
+                "command": f"yobitsugi findings {shlex.quote(str(workspace))} --severity CRITICAL HIGH --json",
+                "why": (
+                    "The skill instructs the assistant to read findings.json, propose a diff "
+                    "per finding, ask before applying, and apply with its own edit tool."
+                ),
+                "priority": "high",
+            }
+        )
 
-    actions.append({
-        "label": "Re-scan to confirm the current state after applying fixes",
-        "command": f"yobitsugi scan {workspace.parent} --ephemeral-tools --out {workspace}",
-        "why": (
-            "Read-only. Compare findings ids against the previous scan: ids gone are "
-            "fixed, ids still present are unresolved, ids new are regressions the "
-            "assistant's edits introduced."
-        ),
-        "priority": "low",
-    })
+    actions.append(
+        {
+            "label": "Re-scan to confirm the current state after applying fixes",
+            "command": f"yobitsugi scan {shlex.quote(root or '.')} --ephemeral-tools --out {shlex.quote(str(workspace))}",
+            "why": (
+                "Read-only. Reports which findings are fixed, still open or new, and flags "
+                "any fix that could not be verified."
+            ),
+            "priority": "low",
+        }
+    )
 
     return actions
 
@@ -204,6 +206,7 @@ def _suggest_actions(
 #                          Rich (terminal) rendering
 # ---------------------------------------------------------------------------
 
+
 def render_rich(summary: dict, console: Console | None = None) -> None:
     """Pretty-print the summary as rich tables to the terminal."""
     console = console or Console()
@@ -211,10 +214,12 @@ def render_rich(summary: dict, console: Console | None = None) -> None:
 
     # Header
     console.print()
-    console.print(Panel.fit(
-        f"[bold]yobitsugi summary[/bold]   workspace: [cyan]{summary['workspace']}[/cyan]",
-        border_style="blue",
-    ))
+    console.print(
+        Panel.fit(
+            f"[bold]yobitsugi summary[/bold]   workspace: [cyan]{summary['workspace']}[/cyan]",
+            border_style="blue",
+        )
+    )
 
     # Totals table
     totals_tbl = Table(title="Run totals", show_header=True, header_style="bold")
@@ -246,7 +251,9 @@ def render_rich(summary: dict, console: Console | None = None) -> None:
     # Per-finding detail
     if summary["findings"]:
         find_tbl = Table(
-            title="Findings", show_header=True, header_style="bold",
+            title="Findings",
+            show_header=True,
+            header_style="bold",
             row_styles=["", "dim"],
         )
         find_tbl.add_column("Sev", style="bold")
@@ -259,7 +266,11 @@ def render_rich(summary: dict, console: Console | None = None) -> None:
             sev_styled = f"[{SEVERITY_COLOR.get(sev, 'white')}]{sev}[/]"
             loc = f"{row['file']}:{row['line']}" if row.get("line") else row["file"]
             find_tbl.add_row(
-                sev_styled, row["type"], row["tool"], loc, row["title"],
+                sev_styled,
+                row["type"],
+                row["tool"],
+                escape(loc),
+                escape(row["title"]),
             )
         console.print(find_tbl)
 
@@ -267,7 +278,8 @@ def render_rich(summary: dict, console: Console | None = None) -> None:
     if summary["missing_scanners"]:
         ms_tbl = Table(
             title="Missing scanners (skipped during scan)",
-            show_header=True, header_style="bold yellow",
+            show_header=True,
+            header_style="bold yellow",
         )
         ms_tbl.add_column("Scanner")
         ms_tbl.add_column("Install method")
@@ -275,16 +287,31 @@ def render_rich(summary: dict, console: Console | None = None) -> None:
         for m in summary["missing_scanners"]:
             method = m.get("install_method") or "manual"
             cmd = (
-                "yobitsugi install-scanners" if method == "pip"
+                "yobitsugi install-scanners"
+                if method == "pip"
                 else (m.get("install_hint") or "(see project docs)")
             )
             ms_tbl.add_row(m["name"], method, cmd)
         console.print(ms_tbl)
 
+    if summary["failed_scanners"]:
+        fail_tbl = Table(
+            title="Failed scanners (results missing, not clean)",
+            show_header=True,
+            header_style="bold red",
+        )
+        fail_tbl.add_column("Scanner")
+        fail_tbl.add_column("Error", overflow="fold")
+        for f in summary["failed_scanners"]:
+            fail_tbl.add_row(f["name"], escape(str(f["error"])))
+        console.print(fail_tbl)
+
     # Next-action menu
     if summary["next_actions"]:
         act_tbl = Table(
-            title="What next?", show_header=True, header_style="bold green",
+            title="What next?",
+            show_header=True,
+            header_style="bold green",
         )
         act_tbl.add_column("#", justify="right", style="bold")
         act_tbl.add_column("Action")
@@ -300,6 +327,7 @@ def render_rich(summary: dict, console: Console | None = None) -> None:
 # ---------------------------------------------------------------------------
 #                       Markdown rendering (for assistants)
 # ---------------------------------------------------------------------------
+
 
 def render_markdown(summary: dict) -> str:
     """Render the same data as markdown tables. Safe to drop into a chat message."""
@@ -340,10 +368,9 @@ def render_markdown(summary: dict) -> str:
         out.append("| --- | --- | --- | --- | --- |")
         for r in summary["findings"]:
             loc = f"{r['file']}:{r['line']}" if r.get("line") else r["file"]
-            title = (r["title"] or "")[:80].replace("|", "\\|")
             out.append(
                 f"| {r['severity']} | {r['type']} | {r['tool']} | "
-                f"`{loc}` | {title} |"
+                f"{md_code(loc)} | {md(r['title'], 80)} |"
             )
         out.append("")
 
@@ -356,11 +383,24 @@ def render_markdown(summary: dict) -> str:
         for m in summary["missing_scanners"]:
             method = m.get("install_method") or "manual"
             cmd = (
-                "`yobitsugi install-scanners`" if method == "pip"
+                "`yobitsugi install-scanners`"
+                if method == "pip"
                 else (m.get("install_hint") or "(see project docs)")
             )
             out.append(f"| {m['name']} | {method} | {cmd} |")
         out.append("")
+
+    if summary["failed_scanners"]:
+        out += [
+            "## Failed scanners",
+            "",
+            "Their results are missing, not clean.",
+            "",
+            "| Scanner | Error |",
+            "| --- | --- |",
+            *(f"| {f['name']} | {md(f['error'])} |" for f in summary["failed_scanners"]),
+            "",
+        ]
 
     # Next-action menu
     if summary["next_actions"]:
@@ -400,8 +440,8 @@ def main(argv: list[str] | None = None) -> int:
         choices=["rich", "markdown", "json"],
         default="rich",
         help="Output format. 'rich' = colored tables for terminals; "
-             "'markdown' = drop-into-chat markdown tables; "
-             "'json' = structured data for downstream tools.",
+        "'markdown' = drop-into-chat markdown tables; "
+        "'json' = structured data for downstream tools.",
     )
     args = p.parse_args(argv)
 

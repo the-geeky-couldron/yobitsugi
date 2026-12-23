@@ -10,6 +10,7 @@ SKILL.md (for users who drop the repo into ~/.claude/skills/ manually) and the
 installer-written SKILL.md (for users who go through `yobitsugi install`) are the
 exact same file.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -39,7 +40,7 @@ class ClaudeCodeInstaller(Installer):
                 f"bundled SKILL.md not found at {BUNDLED_SKILL}. "
                 "This is a packaging bug — please report it."
             )
-        self._write(target, BUNDLED_SKILL.read_text())
+        self._write(target, BUNDLED_SKILL.read_text(encoding="utf-8"))
         notes = (
             "Claude Code will pick up the skill automatically on the next prompt.\n"
             "Invoke with `/yobitsugi .` or describe the security task in chat."

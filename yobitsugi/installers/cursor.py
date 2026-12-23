@@ -3,6 +3,7 @@
 Cursor reads `.mdc` rule files from `.cursor/rules/`. A rule with `alwaysApply: false`
 and a descriptive trigger gets surfaced as a discoverable command.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +12,7 @@ from yobitsugi.installers.base import Installer, InstallResult, register
 from yobitsugi.installers.utils import load_template
 
 CURSOR_FRONTMATTER = """---
-description: Scan repository for security vulnerabilities and generate LLM-driven fixes
+description: Scan the repo with SAST/SCA tools, fix findings with approval, and verify each fix with a re-scan
 globs: ["**/*"]
 alwaysApply: false
 ---

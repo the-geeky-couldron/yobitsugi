@@ -4,6 +4,7 @@ Aider doesn't have a native slash-command system, but it supports `--read` files
 are included in every session. We write a yobitsugi brief there and update the
 `.aider.conf.yml` to load it automatically.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -43,7 +44,7 @@ class AiderInstaller(Installer):
         conf_path = self._conf_path(scope)
         conf: dict = {}
         if conf_path.exists():
-            conf = yaml.safe_load(conf_path.read_text()) or {}
+            conf = yaml.safe_load(conf_path.read_text(encoding="utf-8")) or {}
 
         reads = conf.get("read", []) or []
         if not isinstance(reads, list):
@@ -52,11 +53,11 @@ class AiderInstaller(Installer):
             reads.append(str(brief))
         conf["read"] = reads
 
-        conf_path.write_text(yaml.safe_dump(conf, sort_keys=False))
+        conf_path.write_text(yaml.safe_dump(conf, sort_keys=False), encoding="utf-8")
 
         notes = (
             "Aider has no slash-command system, so yobitsugi is loaded as a `--read` brief.\n"
-            "In an aider session, ask: 'run the yobitsugi pipeline on this repo'."
+            "In an aider session, ask: 'follow the yobitsugi runbook on this repo'."
         )
         return InstallResult(self.display_name, [brief, conf_path], notes)
 
@@ -69,7 +70,7 @@ class AiderInstaller(Installer):
 
         conf_path = self._conf_path(scope)
         if conf_path.exists():
-            conf = yaml.safe_load(conf_path.read_text()) or {}
+            conf = yaml.safe_load(conf_path.read_text(encoding="utf-8")) or {}
             reads = conf.get("read", []) or []
             if isinstance(reads, list):
                 reads = [r for r in reads if r != str(brief)]
@@ -77,7 +78,7 @@ class AiderInstaller(Installer):
                     conf["read"] = reads
                 else:
                     conf.pop("read", None)
-                conf_path.write_text(yaml.safe_dump(conf, sort_keys=False))
+                conf_path.write_text(yaml.safe_dump(conf, sort_keys=False), encoding="utf-8")
                 removed.append(conf_path)
 
         return InstallResult(

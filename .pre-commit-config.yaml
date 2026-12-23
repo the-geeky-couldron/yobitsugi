@@ -1,0 +1,15 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: sync-skill
+        name: sync the runbook copies
+        entry: python scripts/sync_skill.py
+        language: python
+        files: SKILL\.md$|slash_command\.md$
+        pass_filenames: false

@@ -1,0 +1,55 @@
+[
+ {
+  "filePath": "/repo/web.js",
+  "messages": [
+   {
+    "ruleId": "security/detect-child-process",
+    "severity": 1,
+    "message": "Found child_process.exec() with non Literal first argument",
+    "line": 2,
+    "column": 27,
+    "endLine": 2,
+    "endColumn": 37
+   },
+   {
+    "ruleId": "security/detect-eval-with-expression",
+    "severity": 1,
+    "message": "eval with argument of type Identifier",
+    "line": 2,
+    "column": 46,
+    "endLine": 2,
+    "endColumn": 53
+   }
+  ],
+  "suppressedMessages": [],
+  "errorCount": 0,
+  "fatalErrorCount": 0,
+  "warningCount": 2,
+  "fixableErrorCount": 0,
+  "fixableWarningCount": 0,
+  "source": "",
+  "usedDeprecatedRules": []
+ },
+ {
+  "filePath": "/repo/web.ts",
+  "messages": [
+   {
+    "ruleId": "security/detect-eval-with-expression",
+    "severity": 1,
+    "message": "eval with argument of type Identifier",
+    "line": 1,
+    "column": 42,
+    "endLine": 1,
+    "endColumn": 49
+   }
+  ],
+  "suppressedMessages": [],
+  "errorCount": 0,
+  "fatalErrorCount": 0,
+  "warningCount": 1,
+  "fixableErrorCount": 0,
+  "fixableWarningCount": 0,
+  "source": "",
+  "usedDeprecatedRules": []
+ }
+]
