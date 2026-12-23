@@ -29,7 +29,7 @@ dependencies = [
     "rich>=13.7",
     # Lightweight scanners, bundled so that a plain install can already scan.
     "bandit>=1.9.4",
-    "flawfinder>=2.0.19",
+    "flawfinder>=2.0.20",
     "pip-audit>=2.10",
     "shellcheck-py>=0.11",
     "zizmor>=1.25",

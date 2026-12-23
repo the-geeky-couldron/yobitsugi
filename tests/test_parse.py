@@ -288,3 +288,15 @@ class TestParseMain:
         # The parser logs and continues — exit code stays 0, findings empty.
         assert rc == 0
         assert json.loads((tmp_workspace / "findings.json").read_text()) == []
+
+
+def test_bandit_asserts_are_reported_only_outside_tests(tmp_path: Path) -> None:
+    raw = json.dumps(
+        {
+            "results": [
+                {"filename": f, "test_id": "B101", "line_number": 1}
+                for f in ("tests/a.py", "test_b.py", "app.py")
+            ]
+        }
+    )
+    assert [f["file"] for f in parse._parse_bandit(raw, tmp_path)] == ["app.py"]

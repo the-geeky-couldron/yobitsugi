@@ -1,140 +1,66 @@
-# Parser Recipes
+# Adding a scanner
 
-Every parser maps a scanner's idiosyncratic output to the unified Finding schema
-documented in `SKILL.md`. The schema is fixed; the parser is whatever shape the tool
-hands you.
+A scanner needs a registry entry and a parser that maps its output to the finding
+schema in `SKILL.md`.
 
-## Anatomy of a parser
+## 1. Registry entry
 
-A parser is a plain function:
+In `scanners.yaml`, under the language (the header of that file explains every key):
 
-```python
-def _parse_<scanner_name>(raw: str, root: Path) -> list[dict]:
-    # parse `raw` however you like
-    # return a list of Finding dicts produced via the `finding(...)` helper
+```yaml
+Python:
+  - name: mytool
+    binary: mytool
+    command: [mytool, --json, "{root}"]
+    output: stdout
+    format: json
+    ok_codes: [0, 1] # 1 = completed, with findings
+    install: { method: pip, package: mytool }
 ```
 
-After writing it, register the function in the `PARSERS` dict at the bottom of
-`parse_reports.py`. Use the same key you used in `scanners.yaml` as the scanner name —
-that's how `parse_reports.py` maps a raw file (`raw/<scanner>.json`) to its parser.
+`command` is an argument list and never goes through a shell. Get `ok_codes` right:
+any other exit code is reported as a failure, which is what keeps a crash from
+looking like a clean repo. Prefer JSON output.
 
-## The `finding()` helper
+## 2. Parser
 
-Use it for every record. It:
-- generates a stable `id` (sha1 over tool + file + line + rule)
-- normalizes severity (HIGH/MEDIUM/LOW/CRITICAL/UNKNOWN)
-- infers a `type` from the title/description via TYPE_HINTS
-- fills in unset optional fields with sensible defaults
-
-Don't construct Finding dicts by hand unless you need to override the inferred type
-(use the `type_override=` parameter for that).
-
-## Field tips
-
-| Field            | What goes here                                                          |
-|------------------|-------------------------------------------------------------------------|
-| `file`           | Relative or absolute path; whatever the scanner gave you                |
-| `line`           | int; 1-based                                                            |
-| `end_line`       | int or None; only set if the finding spans multiple lines               |
-| `rule_id`        | The scanner's stable rule key (e.g. `B608`, `CWE-89`, `S5147`)          |
-| `severity`       | Raw string; the helper normalizes it                                    |
-| `title`          | One-line headline (~120 chars)                                           |
-| `description`    | Full text — can be many lines                                            |
-| `code_snippet`   | Lines around the finding (untrusted; downstream wraps it)               |
-| `package`        | Only set for dependency findings; leaves file/line null                 |
-| `fixed_version`  | String describing the patched version(s)                                |
-| `type_override`  | Pass this to bypass the heuristic classifier                            |
-
-## Parsing JSON-per-line outputs
-
-Several tools (trufflehog, govulncheck, shellcheck -f json1) emit JSON-lines, not a
-single document. Use the existing examples in `parse_reports.py` as a template:
+In `core/parse.py`:
 
 ```python
-def _parse_jsonl_tool(raw: str, root: Path) -> list[dict]:
-    out = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            r = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        # ... map fields, call finding(...)
-        out.append(finding(...))
-    return out
-```
-
-## Parsing text output
-
-For tools without a structured format (flawfinder default, cppcheck text mode), use
-regex carefully — anchor your patterns, handle blank lines, and skip headers:
-
-```python
-def _parse_text_tool(raw: str, root: Path) -> list[dict]:
-    out = []
-    for line in raw.splitlines():
-        m = re.match(r"^(?P<file>.+?):(?P<line>\d+):\s*\[(?P<level>\d)\]\s*(?P<msg>.+)$", line)
-        if not m:
-            continue
-        out.append(
-            finding(
-                "<tool>",
-                file=m["file"],
-                line=int(m["line"]),
-                rule_id=m["level"],
-                title=m["msg"][:120],
-                description=m["msg"],
-            )
+def _parse_mytool(raw: str, root: Path) -> list[dict]:
+    return [
+        finding(
+            "mytool",
+            language="Python",
+            file=item["path"],
+            line=item["line"],
+            rule_id=item["check"],
+            severity=item["severity"],
+            title=item["message"],
+            cwe=item.get("cwe"),
+            references=[item.get("url")],
         )
-    return out
+        for item in json.loads(raw)["issues"]
+    ]
 ```
 
-When in doubt, prefer requesting a structured output format from the tool (most modern
-scanners support `--format json`).
+Register it in `PARSERS` under the scanner's name. Always use `finding()`, and let
+malformed output raise: the scanner is then reported as failed.
 
-## Worked example: adding a new tool `mytool`
+`finalize()` does the rest for every parser: relative paths, stable ids, merging
+duplicates between scanners, redaction, and a suggested fix.
 
-1. Add to `references/scanners.yaml`:
+| Field | Notes |
+| --- | --- |
+| `rule_id` | The scanner's own stable rule key, such as `B608` |
+| `severity` | Whatever the scanner says; unknown words become `UNKNOWN` |
+| `cwe` | A number, string or list. Decides the finding's `type` |
+| `type_override` | Only if the CWE and text give the wrong type |
+| `package`, `installed_version`, `fixed_version`, `manifest`, `aliases` | For dependencies. Leave `file` and `line` out |
+| `remediation_hint` | Only if the scanner suggests a specific fix |
 
-   ```yaml
-   Python:
-     - name: mytool
-       binary: mytool
-       command: 'mytool {root} --json > {out} || true'
-       output: inline_stdout
-   ```
+## 3. Tests
 
-2. Add a parser in `scripts/parse_reports.py`:
-
-   ```python
-   def _parse_mytool(raw: str, root: Path) -> list[dict]:
-       data = json.loads(raw)
-       return [
-           finding(
-               "mytool",
-               language="Python",
-               file=item["path"],
-               line=item["lineno"],
-               rule_id=item["check"],
-               severity=item["severity"],
-               title=item["headline"],
-               description=item["explanation"],
-           )
-           for item in data.get("issues", [])
-       ]
-   ```
-
-3. Register it:
-
-   ```python
-   PARSERS = {
-       # ...
-       "mytool": _parse_mytool,
-   }
-   ```
-
-4. Run `run_scanners.py` then `parse_reports.py` — `mytool.json` will appear in
-   `workspace/raw/` and its findings in `workspace/findings.json` alongside everything
-   else. Downstream workers don't need changes.
+Save a trimmed sample of the scanner's **real** output in `tests/fixtures/output/`
+and test the parser with it. Then add a case to `tests/test_integration.py`, which
+runs the real scanner: made-up samples don't reveal that its flags changed.

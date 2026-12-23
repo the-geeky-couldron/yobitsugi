@@ -1,6 +1,49 @@
 # Changelog
 
-## 1.0.0 — 2026-05-11
+## 1.1.0 — Unreleased
+
+The first release on PyPI since 0.1.8, so upgrading also brings in everything
+listed under 1.0.0, which was never published there.
+
+### Breaking
+- **Finding ids changed.** They no longer include the line number, so they survive edits elsewhere in a file. Ids saved from older versions won't match.
+- `file` in `findings.json` is relative to the scanned repo.
+- semgrep is no longer installed with yobitsugi, because it pins packages with known vulnerabilities. `--ephemeral-tools` and `yobitsugi install-scanners` install it in isolation, with patched versions. The `scanners` extra restores the old behaviour.
+- `safety` is gone; osv-scanner replaces it. The unused `all` extra is gone too.
+- `yobitsugi bootstrap` installs into `~/.yobitsugi/tools/` instead of using the system package manager.
+- phpstan is opt-in (`--with phpstan`), since it is a type checker rather than a security scanner.
+
+### Added
+- **Fix tracking.** `yobitsugi record` logs what was done about a finding, `yobitsugi diff` compares scans, and `yobitsugi report` shows the outcome of every finding as Markdown, HTML, JSON or SARIF. A fix only counts once a complete re-scan confirms it.
+- **Languages and formats:** C#, Kotlin, Swift, Scala, Dart, Elixir, Dockerfile, Terraform, Kubernetes, GitHub Actions, Vue, Svelte, and newer lockfiles (uv, pnpm, Bun and others).
+- **Scanners:** osv-scanner, hadolint, zizmor, and checkov as an opt-in.
+- Every finding has a suggested fix; for dependencies, the version to upgrade to.
+- `scan --fail-on` and `--strict`, with distinct exit codes for CI, and a GitHub Action.
+- Python 3.14 support.
+- Release files have build provenance and a software bill of materials.
+
+### Fixed
+- **Most scanners' findings were lost.** The output of shellcheck, flawfinder, npm audit, govulncheck, cargo-audit, cppcheck, phpstan and trufflehog was overwritten with an empty file.
+- A scanner that crashed was indistinguishable from one that found nothing.
+- pip-audit checked yobitsugi's own dependencies instead of the scanned repo's.
+- eslint didn't run with ESLint 9 or later. It now always uses yobitsugi's own security rules, and no longer executes the scanned repo's eslint config.
+- bandit scanned virtualenvs when given an absolute path.
+- gosec, npm audit and govulncheck results could crash the parser or be dropped.
+- Go modules and npm packages in subdirectories are scanned.
+- The suggested re-scan command pointed at the wrong directory.
+
+### Security
+- Scanner commands no longer go through a shell, so a crafted path can't run commands.
+- Secrets found by trufflehog are redacted before anything is saved, and are no longer sent to their providers for testing unless you pass `--verify-secrets`.
+- Downloaded scanners are pinned and checked against SHA-256 hashes.
+- The workspace is readable only by its owner.
+- The installed dependency tree has no known vulnerabilities (previously 30 advisories in 4 packages), and CI checks this.
+
+### Project
+- Releases are only published from version tags, after all checks pass. Pushing to `main` no longer publishes.
+- The project's home is now `the-geeky-couldron/yobitsugi`.
+
+## 1.0.0 — 2026-05-11 (not published to PyPI)
 
 The skill-first cut. This is a breaking release: the end-to-end `yobitsugi run` pipeline, the bundled LLM client, `apply`/`rollback`/`config` subcommands, and the LLM-provider optional-deps (`openai`, `anthropic`) are all gone. Fix generation and edit application move entirely into the host AI assistant via the installed skill. The CLI is now a thin scanner-runner: detect → scan → parse → summary, nothing more. Bumping to 1.0 to signal the new contract per SemVer — `0.x` was the pre-stable line.
 

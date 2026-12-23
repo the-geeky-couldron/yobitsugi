@@ -36,8 +36,8 @@ jobs:
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
-            if ! grep -qF "## ${GITHUB_REF_NAME#v} " CHANGELOG.md; then
-              echo "::error::CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1
+            if ! grep -F "## ${GITHUB_REF_NAME#v} " CHANGELOG.md | grep -qE '[0-9]{4}-[0-9]{2}-[0-9]{2}'; then
+              echo "::error::CHANGELOG.md has no dated section for ${GITHUB_REF_NAME#v}"; exit 1
             fi
           fi
 

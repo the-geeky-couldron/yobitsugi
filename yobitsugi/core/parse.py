@@ -244,9 +244,16 @@ def _headline(text: str | None) -> str:
 # ---------- Per-scanner parsers -----------------------------------------------------
 
 
+TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|conftest\.py$|[^/]*_test\.py$)")
+
+
 def _parse_bandit(raw: str, root: Path) -> list[dict]:
     out = []
     for r in json.loads(raw).get("results", []):
+        if r.get("test_id") == "B101" and TEST_FILE.search(
+            (r.get("filename") or "").replace("\\", "/")
+        ):
+            continue  # pytest is built on assert
         out.append(
             finding(
                 "bandit",

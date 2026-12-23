@@ -1,7 +1,7 @@
 # Runtime requirements, for tools that want a requirements file.
 # Must match [project.dependencies] in pyproject.toml (checked by tests/test_repo.py).
 bandit>=1.9.4
-flawfinder>=2.0.19
+flawfinder>=2.0.20
 pip-audit>=2.10
 pyyaml>=6.0.2
 rich>=13.7
