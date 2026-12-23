@@ -10,5 +10,8 @@ updates:
     directory: /
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
+    # yobitsugi is installed next to other packages, so a minimum version is only
+    # raised when there is a reason to, not for every new release.
+    versioning-strategy: increase-if-necessary
     groups:
       python: { patterns: ["*"] }
