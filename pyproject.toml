@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.27", "hatch-vcs>=0.4"]
+requires = ["hatchling>=1.33.0", "hatch-vcs>=0.5.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -26,14 +26,14 @@ classifiers = [
 # Everything here must be free of known vulnerabilities; CI audits it.
 dependencies = [
     "defusedxml>=0.7.1",
-    "pyyaml>=6.0.2",
-    "rich>=13.7",
+    "pyyaml>=6.0.5",
+    "rich>=15.0.0",
     # Lightweight scanners, bundled so that a plain install can already scan.
     "bandit>=1.9.4",
     "flawfinder>=2.0.20",
-    "pip-audit>=2.10",
-    "shellcheck-py>=0.11",
-    "zizmor>=1.25",
+    "pip-audit>=2.10.1",
+    "shellcheck-py>=0.12.0.1",
+    "zizmor>=1.33.1",
 ]
 
 [project.optional-dependencies]
@@ -43,12 +43,12 @@ dependencies = [
 # versions instead (tools.SECURITY_OVERRIDES). This extra opts in to the pins.
 scanners = ["semgrep>=1.190"]
 dev = [
-    "mypy>=1.18",
-    "pytest>=8.4",
-    "pytest-cov>=6",
-    "ruff>=0.14",
-    "types-PyYAML>=6.0.12",
-    "types-defusedxml>=0.7",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.7",
+    "types-PyYAML>=6.0.12.20261215",
+    "types-defusedxml>=0.7.0.20260504",
 ]
 
 [project.scripts]
