@@ -1,0 +1,18 @@
+[
+ {
+  "code": "DL3007",
+  "column": 1,
+  "file": "/repo/Dockerfile",
+  "level": "warning",
+  "line": 1,
+  "message": "Using latest is prone to errors if the image will ever update. Pin the version explicitly to a release tag"
+ },
+ {
+  "code": "DL3014",
+  "column": 1,
+  "file": "/repo/Dockerfile",
+  "level": "warning",
+  "line": 2,
+  "message": "Use the `-y` switch to avoid manual input `apt-get -y install <package>`"
+ }
+]

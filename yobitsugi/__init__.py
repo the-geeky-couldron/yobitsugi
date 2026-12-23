@@ -1,4 +1,5 @@
 """yobitsugi: AI coding assistant skill for finding and fixing repo vulnerabilities."""
+
 from __future__ import annotations
 
 try:
@@ -8,6 +9,7 @@ except ImportError:
     # Fallback for direct source-tree use without `pip install -e .`.
     try:
         from importlib.metadata import PackageNotFoundError, version
+
         __version__ = version("yobitsugi")
     except PackageNotFoundError:
         __version__ = "0.0.0+unknown"

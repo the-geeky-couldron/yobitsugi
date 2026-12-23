@@ -9,6 +9,7 @@ Without the frontmatter Codex falls back to showing the bare filename (e.g.
 "prompts:yobitsugi") which is ugly. We prepend the frontmatter to the shared
 template body when writing the prompt file.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,12 +19,11 @@ from yobitsugi.installers.utils import load_template
 
 CODEX_FRONTMATTER = """---
 name: yobitsugi
-description: "SAST/SCA scan + LLM-generated unified-diff fixes for the current repo. \
-Scans with bandit, semgrep, gosec, safety, pip-audit, eslint, trufflehog and friends; \
-patches CRITICAL/HIGH findings with backups and a rollback log; generates a regression \
-test per fix; re-scans to confirm. Use when the user wants to audit a repo for security \
-issues, fix CVEs, or check for SQL injection / XSS / hardcoded secrets / vulnerable \
-dependencies."
+description: "Scan the current repo with SAST/SCA tools (semgrep, osv-scanner, bandit, \
+eslint, gosec, trufflehog and friends), fix findings one at a time with your approval, \
+re-scan to prove each fix, and report how every finding was handled. Use to audit a repo \
+for security issues, fix CVEs, or check for SQL injection / XSS / hardcoded secrets / \
+vulnerable dependencies."
 trigger: /yobitsugi
 ---
 
@@ -49,7 +49,7 @@ class CodexInstaller(Installer):
         notes = (
             "Codex picks up prompts on the next session.\n"
             "Invoke with `/yobitsugi .` — the prompt picker will show "
-            "'yobitsugi  SAST/SCA scan + LLM-generated …'.\n"
+            "its description.\n"
             "Make sure `multi_agent = true` is set under [features] in ~/.codex/config.toml."
         )
         return InstallResult(self.display_name, [target], notes)

@@ -1,0 +1,44 @@
+{
+ "Golang errors": {},
+ "Issues": [
+  {
+   "severity": "HIGH",
+   "confidence": "HIGH",
+   "cwe": {
+    "id": "78",
+    "url": "https://cwe.mitre.org/data/definitions/78.html"
+   },
+   "rule_id": "G702",
+   "details": "Command injection via taint analysis: os/exec.Command",
+   "file": "/repo/gosrc/main.go",
+   "code": "13: \tfmt.Println(md5.Sum([]byte(\"a\")))\n14: \texec.Command(\"sh\", \"-c\", os.Args[1]).Run()\n15: \tlanguage.Parse(os.Args[1])\n",
+   "line": "14",
+   "column": "14",
+   "nosec": false,
+   "suppressions": null
+  },
+  {
+   "severity": "MEDIUM",
+   "confidence": "HIGH",
+   "cwe": {
+    "id": "328",
+    "url": "https://cwe.mitre.org/data/definitions/328.html"
+   },
+   "rule_id": "G401",
+   "details": "Use of weak cryptographic primitive",
+   "file": "/repo/gosrc/main.go",
+   "code": "12: func main() {\n13: \tfmt.Println(md5.Sum([]byte(\"a\")))\n14: \texec.Command(\"sh\", \"-c\", os.Args[1]).Run()\n",
+   "line": "13",
+   "column": "14",
+   "nosec": false,
+   "suppressions": null
+  }
+ ],
+ "Stats": {
+  "files": 1,
+  "lines": 16,
+  "nosec": 0,
+  "found": 6
+ },
+ "GosecVersion": "dev"
+}

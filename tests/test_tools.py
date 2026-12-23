@@ -1,7 +1,12 @@
 """Unit tests for yobitsugi.core.tools — managed venv + install plan computation."""
+
 from __future__ import annotations
 
+import hashlib
+import io
 import os
+import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -31,10 +36,10 @@ SAMPLE_REGISTRY = {
             "install": {"method": "pip", "package": "bandit"},
         },
         {
-            "name": "safety",
-            "binary": "safety",
+            "name": "pip-audit",
+            "binary": "pip-audit",
             "command": "...",
-            "install": {"method": "pip", "package": "safety"},
+            "install": {"method": "pip", "package": "pip-audit"},
         },
     ],
     "JavaScript": [
@@ -65,12 +70,12 @@ SAMPLE_REGISTRY = {
 
 
 class TestPaths:
-    def test_tools_bin_path_unix(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(os, "name", "posix")
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX layout")
+    def test_tools_bin_path_unix(self) -> None:
         assert tools.tools_bin_path().name == "bin"
 
-    def test_venv_python_unix(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(os, "name", "posix")
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX layout")
+    def test_venv_python_unix(self) -> None:
         assert tools.venv_python().name == "python"
 
     def test_venv_exists_false_initially(self) -> None:
@@ -96,7 +101,7 @@ class TestBuildInstallPlans:
     def test_emits_one_plan_per_scanner(self) -> None:
         plans = build_install_plans(SAMPLE_REGISTRY)
         names = {p.name for p in plans}
-        assert names == {"bandit", "safety", "eslint", "shellcheck", "semgrep"}
+        assert names == {"bandit", "pip-audit", "eslint", "shellcheck", "semgrep"}
 
     def test_install_method_recorded(self) -> None:
         plans = {p.name: p for p in build_install_plans(SAMPLE_REGISTRY)}
@@ -117,10 +122,22 @@ class TestBuildInstallPlans:
 
     def test_deduplicates_by_name(self) -> None:
         registry = {
-            "Python":     [{"name": "bandit", "binary": "bandit", "command": "...",
-                            "install": {"method": "pip", "package": "bandit"}}],
-            "JavaScript": [{"name": "bandit", "binary": "bandit", "command": "...",
-                            "install": {"method": "pip", "package": "bandit"}}],
+            "Python": [
+                {
+                    "name": "bandit",
+                    "binary": "bandit",
+                    "command": "...",
+                    "install": {"method": "pip", "package": "bandit"},
+                }
+            ],
+            "JavaScript": [
+                {
+                    "name": "bandit",
+                    "binary": "bandit",
+                    "command": "...",
+                    "install": {"method": "pip", "package": "bandit"},
+                }
+            ],
         }
         plans = build_install_plans(registry)
         assert len(plans) == 1
@@ -129,12 +146,12 @@ class TestBuildInstallPlans:
         # Simulate venv with bandit binary present.
         bin_dir = tools.tools_bin_path()
         bin_dir.mkdir(parents=True, exist_ok=True)
-        (bin_dir / "python").write_text("")  # so venv_exists() returns True
+        tools.venv_python().write_text("")  # so venv_exists() returns True
         (bin_dir / "bandit").write_text("")
 
         plans = {p.name: p for p in build_install_plans(SAMPLE_REGISTRY)}
         assert plans["bandit"].already_installed is True
-        assert plans["safety"].already_installed is False
+        assert plans["pip-audit"].already_installed is False
 
 
 class TestPrependToPath:
@@ -147,7 +164,7 @@ class TestPrependToPath:
         # Bootstrap a fake venv so venv_exists() is True.
         bin_dir = tools.tools_bin_path()
         bin_dir.mkdir(parents=True, exist_ok=True)
-        (bin_dir / "python").write_text("")
+        tools.venv_python().write_text("")
 
         env = {"PATH": "/usr/bin:/bin"}
         result = tools.prepend_to_path(env)
@@ -157,7 +174,7 @@ class TestPrependToPath:
     def test_idempotent_when_already_present(self) -> None:
         bin_dir = tools.tools_bin_path()
         bin_dir.mkdir(parents=True, exist_ok=True)
-        (bin_dir / "python").write_text("")
+        tools.venv_python().write_text("")
 
         env = {"PATH": f"{bin_dir}{os.pathsep}/usr/bin"}
         result = tools.prepend_to_path(env)
@@ -232,3 +249,101 @@ class TestMainCli:
         rc = tools.main(["clean"])
         assert rc == 0
         assert "removed" in capsys.readouterr().out
+
+
+class TestNativeTools:
+    @pytest.fixture
+    def release(self, monkeypatch: pytest.MonkeyPatch):
+        """Pretend this machine is linux/amd64 and serve `payload` as the release."""
+        monkeypatch.setattr(tools.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(tools.platform, "machine", lambda: "x86_64")
+
+        def serve(payload: bytes, *, digest: str | None = None, asset: str = "tool") -> None:
+            digest = digest or hashlib.sha256(payload).hexdigest()
+            spec = tools.NativeTool("o/r", "1.0", {("linux", "amd64"): (asset, digest)})
+            monkeypatch.setitem(tools.NATIVE_TOOLS, "hadolint", spec)
+            monkeypatch.setattr(tools, "_download", lambda url: payload)
+
+        return serve
+
+    def _target(self) -> Path:
+        return tools.tools_bin_path() / ("hadolint.exe" if os.name == "nt" else "hadolint")
+
+    def test_plain_binary(self, release) -> None:
+        release(b"binary")
+        ok, _ = tools.install_native_tool("hadolint")
+        assert ok and self._target().read_bytes() == b"binary"
+
+    def test_tarball(self, release) -> None:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            info = tarfile.TarInfo(self._target().name)
+            info.size = 4
+            tf.addfile(info, io.BytesIO(b"tool"))
+        release(buf.getvalue(), asset="x.tar.gz")
+        ok, msg = tools.install_native_tool("hadolint")
+        assert ok, msg
+        assert self._target().read_bytes() == b"tool"
+
+    def test_checksum_mismatch_installs_nothing(self, release) -> None:
+        release(b"tampered", digest="0" * 64)
+        ok, msg = tools.install_native_tool("hadolint")
+        assert not ok and "checksum mismatch" in msg and not self._target().exists()
+
+    def test_unsupported_platform(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(tools.platform, "system", lambda: "Plan9")
+        assert tools.install_native_tool("trufflehog")[0] is False
+
+    def test_pinned_checksums_are_well_formed(self) -> None:
+        for spec in tools.NATIVE_TOOLS.values():
+            digests = [d for _, d in spec.assets.values()]
+            assert all(len(d) == 64 and int(d, 16) for d in digests)
+            assert len(set(digests)) == len(digests)
+
+
+class TestWhich:
+    def test_finds_scanners_bundled_with_us(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """pipx puts only `yobitsugi` on PATH; bandit & co. sit next to the interpreter."""
+        exe = tmp_path / "own" / ("bandit.exe" if os.name == "nt" else "bandit")
+        exe.parent.mkdir()
+        exe.write_text("")
+        exe.chmod(0o755)
+        monkeypatch.setattr(sys, "executable", str(exe.parent / "python"))
+        monkeypatch.setenv("PATH", "")
+        assert tools.which("bandit") is not None
+        assert str(exe.parent) in tools.scanner_env()["PATH"]
+
+    def test_foreign_eslint_is_ignored(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        exe = tmp_path / "eslint"
+        exe.write_text("")
+        exe.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        assert tools.which("eslint") is None
+
+
+class TestSecurityOverrides:
+    def _run(self, monkeypatch: pytest.MonkeyPatch, version_rc: int) -> tuple[str, list[list[str]]]:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kw):
+            calls.append([str(c) for c in cmd])
+            rc = version_rc if cmd[-1] == "--version" else 0
+            return tools.subprocess.CompletedProcess(cmd, rc, "", "")
+
+        monkeypatch.setattr(tools, "ensure_venv", lambda: tools.tools_bin_path())
+        monkeypatch.setattr(tools.subprocess, "run", fake_run)
+        ok, msg = tools.install_python_tool("semgrep", "semgrep")
+        assert ok
+        return msg, calls
+
+    def test_patches_vulnerable_pins(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        msg, calls = self._run(monkeypatch, 0)
+        assert "patched" in msg and any("mcp>=1.30,<2" in c for c in calls)
+
+    def test_backs_out_if_the_scanner_breaks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        msg, calls = self._run(monkeypatch, 1)
+        assert "WARNING" in msg and "--force-reinstall" in calls[-1]

@@ -10,15 +10,21 @@ Only Python scanners (install.method == "pip") are auto-installed. For other run
 (npm/go/gem/cargo/system), we print the install hint and let the user (or the assistant
 calling us) decide how to bootstrap them.
 """
+
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import io
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import urllib.request
 import venv
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -38,9 +44,9 @@ class InstallPlan:
     """What `yobitsugi install-scanners` will do for one scanner."""
 
     name: str
-    method: str          # "pip" | "npm" | "go" | "gem" | "cargo" | "system" | "manual"
+    method: str  # "pip" | "npm" | "go" | "gem" | "cargo" | "system" | "manual"
     package: str | None  # package identifier for pip/npm/go/cargo
-    hint: str | None     # human-readable install command for non-pip methods
+    hint: str | None  # human-readable install command for non-pip methods
     already_installed: bool = False
 
 
@@ -77,14 +83,45 @@ def load_manifest() -> dict[str, dict]:
     if not MANIFEST_PATH.is_file():
         return {}
     try:
-        return json.loads(MANIFEST_PATH.read_text())
+        return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return {}
 
 
 def save_manifest(manifest: dict[str, dict]) -> None:
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+
+
+# Newer releases to force over a scanner's own exact pins, where those pins hold
+# back a security fix. Safe only because the managed venv is private to us.
+#   semgrep 1.190.0 pins mcp==1.29.0 and wcmatch~=8.3, both with published CVEs.
+SECURITY_OVERRIDES: dict[str, list[str]] = {
+    "semgrep": ["mcp>=1.30,<2", "wcmatch>=13"],
+}
+
+
+def _pip_install(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(venv_python()), "-m", "pip", "install", "--upgrade", *args],
+        capture_output=True,
+        text=True,
+    )
+
+
+def _apply_overrides(name: str, package: str) -> str:
+    """Patch vulnerable transitive dependencies; back out if the tool breaks."""
+    overrides = SECURITY_OVERRIDES.get(name)
+    if not overrides:
+        return ""
+    if _pip_install(*overrides).returncode == 0:
+        binary = tools_bin_path() / (f"{name}.exe" if os.name == "nt" else name)
+        check = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+        if check.returncode == 0:
+            return " (with patched dependencies)"
+    # A working scanner matters more than patched, unused code paths.
+    _pip_install("--force-reinstall", package)
+    return " (WARNING: could not patch its vulnerable dependencies: " + ", ".join(overrides) + ")"
 
 
 def install_python_tool(name: str, package: str) -> tuple[bool, str]:
@@ -93,18 +130,15 @@ def install_python_tool(name: str, package: str) -> tuple[bool, str]:
     Returns (success, message). Updates the manifest on success.
     """
     ensure_venv()
-    result = subprocess.run(
-        [str(venv_python()), "-m", "pip", "install", "--upgrade", package],
-        capture_output=True,
-        text=True,
-    )
+    result = _pip_install(package)
     if result.returncode != 0:
         return False, (result.stderr or result.stdout).strip()[-1000:]
 
+    note = _apply_overrides(name, package)
     manifest = load_manifest()
     manifest[name] = {"package": package, "method": "pip"}
     save_manifest(manifest)
-    return True, f"installed {package} into {VENV_DIR}"
+    return True, f"installed {package} into {VENV_DIR}{note}"
 
 
 def uninstall_all() -> Path | None:
@@ -158,9 +192,9 @@ def ephemeral_tools_dir(base: Path | None = None) -> Iterator[Path]:
     """Swap TOOLS_DIR / VENV_DIR / MANIFEST_PATH to a fresh temp directory for
     the duration of a single yobitsugi run, then delete it on exit.
 
-    Used by `yobitsugi run --ephemeral-tools` / `yobitsugi scan --ephemeral-tools`
+    Used by `yobitsugi scan --ephemeral-tools`
     so a one-shot invocation can install scanners into an isolated venv that's
-    automatically torn down once the scan + fixes + report are done. Cleanup
+    automatically torn down once the scan is done. Cleanup
     runs in a finally block so it triggers on exceptions, SIGINT, and normal
     completion alike.
 
@@ -189,92 +223,165 @@ def ephemeral_tools_dir(base: Path | None = None) -> Iterator[Path]:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def install_trufflehog_into_tools_dir() -> tuple[bool, str]:
-    """Download the right trufflehog release binary for the current platform
-    and drop it into ``tools_bin_path()`` so the existing PATH-prepend logic
-    picks it up automatically.
+@dataclass(frozen=True)
+class NativeTool:
+    """A single-binary scanner published on GitHub Releases."""
 
-    This is the workaround for the fact that trufflehog is a Go binary with
-    no maintained PyPI wrapper — we can't put it inside a *Python* venv, but
-    we can put it next to the venv in the same tools dir, which means it
-    shares the ephemeral lifecycle and gets cleaned up at the end of the run.
+    repo: str
+    version: str
+    # (system, arch) → (asset name, SHA-256 of the asset)
+    assets: dict[tuple[str, str], tuple[str, str]]
 
-    Returns ``(success, message)``. Failures are non-fatal — the caller logs
-    and the scan continues, marking trufflehog as ``skipped_missing_tool``.
+
+# Pinned on purpose: "latest" would run whatever a compromised release contains.
+# To update: change `version`, then the checksums from the project's release page.
+NATIVE_TOOLS: dict[str, NativeTool] = {
+    "trufflehog": NativeTool(
+        "trufflesecurity/trufflehog",
+        "3.101.0",
+        {
+            ("linux", "amd64"): (
+                "trufflehog_3.101.0_linux_amd64.tar.gz",
+                "6e23e5a51c4be627243c31300c3b00f0aa8582d8de691c6be1d0a0b4e4108b67",
+            ),
+            ("linux", "arm64"): (
+                "trufflehog_3.101.0_linux_arm64.tar.gz",
+                "24238c8ce1fd697755db00a229378c629e1f99bef43649e26632e845c3dcf0ea",
+            ),
+            ("darwin", "amd64"): (
+                "trufflehog_3.101.0_darwin_amd64.tar.gz",
+                "029a4f24b93f0c5e4854ca47ca9ddbfb28f86d28647ab1e28d6ab4a230cbe5f0",
+            ),
+            ("darwin", "arm64"): (
+                "trufflehog_3.101.0_darwin_arm64.tar.gz",
+                "d6877745ab92dfec44e80b56c88e32c0605997e680daaf161c1c88200e6a5a8c",
+            ),
+            ("windows", "amd64"): (
+                "trufflehog_3.101.0_windows_amd64.tar.gz",
+                "e14480f3e45136492a464129217e9551bc656ae56fdca553b237b1cc6a09fbdd",
+            ),
+            ("windows", "arm64"): (
+                "trufflehog_3.101.0_windows_arm64.tar.gz",
+                "d5ea91fb2fc700ed76300b6c734de936418b0bbdbf1de70b89ac6b5205bd6484",
+            ),
+        },
+    ),
+    "osv-scanner": NativeTool(
+        "google/osv-scanner",
+        "2.8.1",
+        {
+            ("linux", "amd64"): (
+                "osv-scanner_linux_amd64",
+                "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f",
+            ),
+            ("linux", "arm64"): (
+                "osv-scanner_linux_arm64",
+                "883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc",
+            ),
+            ("darwin", "amd64"): (
+                "osv-scanner_darwin_amd64",
+                "a4c9f489224ef5e0696fb7bb4d85bacdf24b668107af0c072f91298d68662c45",
+            ),
+            ("darwin", "arm64"): (
+                "osv-scanner_darwin_arm64",
+                "93c32a5854767fe0d99a5065ee082d9d9f62a20499b3dae2d0d7d21e62d84fe5",
+            ),
+            ("windows", "amd64"): (
+                "osv-scanner_windows_amd64.exe",
+                "aa70d283726977941ff7a0f227601f763b359b68d81f24e8514e7fe7b90809af",
+            ),
+            ("windows", "arm64"): (
+                "osv-scanner_windows_arm64.exe",
+                "b69ad6146847a06e01047dd1f67512745fd725289b67394235608943f6a087d9",
+            ),
+        },
+    ),
+    "hadolint": NativeTool(
+        "hadolint/hadolint",
+        "2.17.0",
+        {
+            ("linux", "amd64"): (
+                "hadolint-linux-x86_64",
+                "f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3",
+            ),
+            ("linux", "arm64"): (
+                "hadolint-linux-arm64",
+                "10253e832d05a2a0abeae267260d2b046517b7e6249340f55672b6eb300f6ecf",
+            ),
+            ("darwin", "amd64"): (
+                "hadolint-macos-x86_64",
+                "e72f0589bdc81a19cc83e4f5ca2f8c74be812fc6c158aacc04a3b56cfe944dc4",
+            ),
+            ("darwin", "arm64"): (
+                "hadolint-macos-arm64",
+                "bb33421eb8104943f62039656aeb8396a2fbc129a3f83f658217c54ca10c04f2",
+            ),
+            ("windows", "amd64"): (
+                "hadolint-windows-x86_64.exe",
+                "c091485e4f0aff4756fb55162f47de3188e052f80dcc2faf01b456ab3bd0795a",
+            ),
+        },
+    ),
+}
+
+_ARCHES = {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def _download(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 - fixed https URLs
+        return resp.read()
+
+
+def install_native_tool(name: str) -> tuple[bool, str]:
+    """Download a pinned release binary into the managed tools dir.
+
+    The archive's SHA-256 is checked before anything is written or executed.
+    Returns (success, message); failures are non-fatal for a scan.
     """
-    import platform
-    import tarfile
-    import tempfile
-    import urllib.request
-
-    bin_dir = tools_bin_path()
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    target = bin_dir / ("trufflehog.exe" if os.name == "nt" else "trufflehog")
+    spec = NATIVE_TOOLS[name]
+    target = tools_bin_path() / (f"{name}.exe" if os.name == "nt" else name)
     if target.exists():
-        return True, f"trufflehog already at {target}"
+        return True, f"{name} already at {target}"
 
-    # Map platform → release asset name. trufflehog publishes a `_checksums.txt`
-    # plus per-arch tarballs at every release. URL shape is stable enough that
-    # we can ask GitHub for the "latest" redirect rather than hardcoding a
-    # version.
-    system = platform.system().lower()       # "darwin" | "linux" | "windows"
-    machine = platform.machine().lower()     # "x86_64" | "arm64" | "aarch64" | ...
-    arch = {
-        "x86_64": "amd64",
-        "amd64":  "amd64",
-        "arm64":  "arm64",
-        "aarch64":"arm64",
-    }.get(machine)
-    if system not in ("darwin", "linux") or arch is None:
+    system, machine = platform.system().lower(), platform.machine().lower()
+    asset = spec.assets.get((system, _ARCHES.get(machine, machine)))
+    if asset is None:
         return False, (
-            f"unsupported platform for auto-install: {system}/{machine}. "
-            "Install trufflehog via your system package manager — "
-            "`yobitsugi bootstrap` or see https://github.com/trufflesecurity/trufflehog#installation"
+            f"no {name} build for {system}/{machine}; see https://github.com/{spec.repo}#installation"
+        )
+    filename, expected = asset
+    url = f"https://github.com/{spec.repo}/releases/download/v{spec.version}/{filename}"
+    try:
+        data = _download(url)
+    except OSError as e:
+        return False, f"could not download {url}: {e}"
+
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        return (
+            False,
+            f"checksum mismatch for {filename}: expected {expected}, got {actual}. Not installed.",
         )
 
-    # Resolve the latest tag by reading the redirect from /releases/latest.
-    # We avoid the API endpoint to skip the rate-limit/auth hassle.
-    latest_url = "https://github.com/trufflesecurity/trufflehog/releases/latest"
-    try:
-        req = urllib.request.Request(latest_url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310
-            final_url = resp.geturl()
-        # final_url looks like https://github.com/.../releases/tag/v3.83.5
-        tag = final_url.rstrip("/").rsplit("/", 1)[-1]
-        version = tag.lstrip("v")
-    except Exception as e:
-        return False, f"could not resolve latest trufflehog version: {e}"
+    if filename.endswith(".tar.gz"):
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+                member = tf.extractfile(target.name)
+                if member is None:
+                    raise KeyError(target.name)
+                data = member.read()
+        except (KeyError, tarfile.TarError) as e:
+            return False, f"{filename} has no usable {target.name}: {e}"
 
-    asset = f"trufflehog_{version}_{system}_{arch}.tar.gz"
-    download_url = (
-        f"https://github.com/trufflesecurity/trufflehog/releases/download/{tag}/{asset}"
-    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    target.chmod(0o755)
+    return True, f"installed {name} {spec.version} → {target}"
 
-    try:
-        with tempfile.TemporaryDirectory() as td:
-            tar_path = Path(td) / asset
-            with urllib.request.urlopen(download_url, timeout=60) as resp:  # noqa: S310
-                tar_path.write_bytes(resp.read())
-            with tarfile.open(tar_path) as tf:
-                # The archive root contains a `trufflehog` (or `trufflehog.exe`)
-                # binary plus license/readme. Extract just the binary so we
-                # don't leak docs into the bin dir.
-                member_name = "trufflehog.exe" if os.name == "nt" else "trufflehog"
-                try:
-                    member = tf.getmember(member_name)
-                except KeyError:
-                    return False, f"{asset} does not contain a {member_name!r} entry"
-                with tf.extractfile(member) as src:  # type: ignore[union-attr]
-                    if src is None:
-                        return False, f"could not read {member_name} from {asset}"
-                    target.write_bytes(src.read())
-        target.chmod(0o755)
-        return True, f"installed trufflehog {version} → {target}"
-    except Exception as e:
-        # Anything else — bad checksum, dead mirror, archive shape changed.
-        # Clean up the partial file so we don't leave a broken binary on PATH.
-        target.unlink(missing_ok=True)
-        return False, f"failed to install trufflehog {version}: {e}"
+
+def install_missing_native_tools(names: Iterable[str]) -> list[tuple[str, bool, str]]:
+    """Install each named tool that isn't available yet. Returns (name, ok, message)."""
+    return [(n, *install_native_tool(n)) for n in names if n in NATIVE_TOOLS and which(n) is None]
 
 
 def node_bin_path() -> Path:
@@ -289,75 +396,60 @@ def node_bin_path() -> Path:
     return TOOLS_DIR / "node" / "node_modules" / ".bin"
 
 
+ESLINT_PACKAGES = (
+    "eslint@^10",
+    "eslint-plugin-security@^4",
+    "@typescript-eslint/parser@^8",
+    "typescript@^5",
+)
+
+
+def eslint_ready() -> bool:
+    """Is our own eslint, together with the plugins our config needs, installed?"""
+    modules = TOOLS_DIR / "node" / "node_modules"
+    return all(
+        (modules / p).is_dir()
+        for p in ("eslint", "eslint-plugin-security", "@typescript-eslint/parser")
+    )
+
+
 def install_eslint_into_tools_dir() -> tuple[bool, str]:
-    """`npm install` eslint + security plugins into the managed tools dir.
+    """`npm install` eslint and its security plugin into the managed tools dir.
 
-    eslint is a Node.js binary with no PyPI wrapper, so it can't live inside
-    a Python venv. Instead we drop it next to the venv in
-    ``<TOOLS_DIR>/node/node_modules/.bin/eslint`` and let
-    ``prepend_to_path()`` make it visible to scanner subprocesses. Under
-    ``--ephemeral-tools`` the whole ``<TOOLS_DIR>`` is a ``tempfile.mkdtemp``
-    that gets ``shutil.rmtree``'d in the ``finally`` block — so no leftover
-    ``node_modules`` after the scan.
-
-    Returns ``(success, message)``. Failures are non-fatal: the scan
-    continues and eslint is marked ``skipped_missing_tool`` in the report.
-
-    Requires ``npm`` to already be on PATH. Trying to auto-install Node
-    itself is outside scope (it's a 100MB+ runtime and depends on the host
-    OS's package manager — same shape as our trufflehog `bootstrap` path).
+    Always our own copy: an eslint found on PATH lacks the plugins our config
+    loads. Install scripts are disabled, since none of the packages need them.
     """
-    if shutil.which("npm") is None:
-        return False, (
-            "npm not found on PATH. Install Node.js (which ships with npm) "
-            "from https://nodejs.org/ or via your system package manager "
-            "(`brew install node` / `apt-get install nodejs npm`), then "
-            "re-run. Yobitsugi can't bootstrap Node itself — it's a 100MB+ "
-            "runtime that needs OS-level install."
-        )
+    if eslint_ready():
+        return True, f"eslint already at {node_bin_path()}"
+    npm = which("npm")
+    if npm is None:
+        return False, "npm not found on PATH. Install Node.js from https://nodejs.org/ and re-run."
 
     node_root = TOOLS_DIR / "node"
-    target = node_root / "node_modules" / ".bin" / (
-        "eslint.cmd" if os.name == "nt" else "eslint"
-    )
-    if target.exists():
-        return True, f"eslint already at {target}"
-
     node_root.mkdir(parents=True, exist_ok=True)
-
-    # Pin a known-good combo. eslint 8 uses .eslintrc, eslint 9 uses flat
-    # config — `eslint-plugin-security` v3+ supports both, but to avoid
-    # surprising users who have a .eslintrc.* (which is the still-common
-    # shape across the npm ecosystem) we stay on eslint 8.x. Bump when the
-    # ecosystem moves.
-    pkgs = [
-        "eslint@^8.57",
-        "eslint-plugin-security@^3",
-        "@typescript-eslint/parser@^7",
-        "@typescript-eslint/eslint-plugin@^7",
-    ]
     cmd = [
-        "npm", "install",
-        "--prefix", str(node_root),
-        "--no-audit", "--no-fund", "--silent",
-        *pkgs,
+        npm,
+        "install",
+        "--prefix",
+        str(node_root),
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--silent",
+        *ESLINT_PACKAGES,
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
         return False, "npm install timed out after 5 minutes"
-    except Exception as e:
+    except OSError as e:
         return False, f"npm install failed: {e}"
-
     if result.returncode != 0:
         msg = (result.stderr or result.stdout).strip()[-800:]
         return False, f"npm install exited {result.returncode}: {msg}"
-    if not target.exists():
-        return False, (
-            f"npm install succeeded but {target} is missing — node_modules "
-            "layout may have changed upstream"
-        )
-    return True, f"installed eslint → {target}"
+    if not eslint_ready():
+        return False, f"npm install succeeded but eslint is missing under {node_root}"
+    return True, f"installed eslint → {node_bin_path()}"
 
 
 def install_missing_pip_scanners(
@@ -381,31 +473,21 @@ def install_missing_pip_scanners(
             for s in registry.get(lang, []) or []:
                 in_scope_names.add(s["name"])
     else:
-        in_scope_names = {
-            s["name"]
-            for scanners in registry.values()
-            for s in (scanners or [])
-        }
+        in_scope_names = {s["name"] for scanners in registry.values() for s in (scanners or [])}
 
     # Which binaries are missing?
-    venv_bin = tools_bin_path() if venv_exists() else None
     missing_binaries: set[str] = set()
     for scanners in registry.values():
         for s in scanners or []:
             if s["name"] not in in_scope_names:
                 continue
-            binary = s["binary"]
-            on_path = shutil.which(binary) is not None
-            in_venv = venv_bin is not None and (venv_bin / binary).exists()
-            if not (on_path or in_venv):
-                missing_binaries.add(binary)
+            if which(s["binary"]) is None:
+                missing_binaries.add(s["binary"])
 
     plans = [
         p
         for p in build_install_plans(registry, missing_binaries=missing_binaries)
-        if p.name in in_scope_names
-        and p.method == "pip"
-        and not p.already_installed
+        if p.name in in_scope_names and p.method == "pip" and not p.already_installed
     ]
     if not plans:
         return [], []
@@ -419,6 +501,38 @@ def install_missing_pip_scanners(
     return installed, failed
 
 
+def _search_dirs() -> list[Path]:
+    """Where scanners may live besides PATH, in order of preference.
+
+    The last entry is the environment yobitsugi itself runs in: pipx and
+    `uv tool` expose only the `yobitsugi` command, so its bundled scanners
+    (bandit, zizmor, …) are not on the user's PATH.
+    """
+    return [node_bin_path(), tools_bin_path(), Path(sys.executable).parent]
+
+
+def which(binary: str, env: dict[str, str] | None = None) -> str | None:
+    """Locate a scanner in the managed dirs, on PATH, or next to our interpreter."""
+    managed_node, managed_bin, own_bin = (str(d) for d in _search_dirs())
+    if binary == "eslint":
+        # A foreign eslint can't load our config's plugins.
+        return shutil.which(binary, path=managed_node) if eslint_ready() else None
+    path = os.environ.get("PATH", "") if env is None else env.get("PATH", "")
+    return shutil.which(binary, path=os.pathsep.join([managed_node, managed_bin, path, own_bin]))
+
+
+def scanner_env() -> dict[str, str]:
+    """Environment for scanner subprocesses."""
+    env = prepend_to_path()
+    own_bin = str(Path(sys.executable).parent)
+    if own_bin not in env["PATH"].split(os.pathsep):
+        env["PATH"] = os.pathsep.join([env["PATH"], own_bin])
+    env["YOBITSUGI_NODE_MODULES"] = str(TOOLS_DIR / "node")
+    # Tools that decode with the locale's encoding break on non-ASCII source.
+    env["PYTHONUTF8"] = "1"
+    return env
+
+
 def prepend_to_path(env: dict[str, str] | None = None) -> dict[str, str]:
     """Return a copy of ``env`` (or ``os.environ``) with the managed venv bin
     AND the npm-installed node bin prepended to PATH.
@@ -426,7 +540,7 @@ def prepend_to_path(env: dict[str, str] | None = None) -> dict[str, str]:
     Two dirs to add (in order — Python scanners first, then node scanners):
 
     - ``tools_bin_path()``  → bandit / safety / pip-audit / semgrep /
-      flawfinder / shellcheck (via shellcheck-py) / trufflehog (auto-fetched
+      flawfinder / shellcheck / zizmor, plus the downloaded binaries.
       Go binary).
     - ``node_bin_path()``   → eslint (auto-installed via npm).
 
@@ -439,7 +553,7 @@ def prepend_to_path(env: dict[str, str] | None = None) -> dict[str, str]:
     parts = existing.split(os.pathsep) if existing else []
 
     candidates: list[Path] = []
-    if venv_exists():
+    if tools_bin_path().is_dir():
         candidates.append(tools_bin_path())
     if node_bin_path().is_dir():
         candidates.append(node_bin_path())

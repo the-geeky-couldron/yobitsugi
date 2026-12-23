@@ -1,4 +1,5 @@
 """Unit tests for yobitsugi.core.parse — scanner output normalisation."""
+
 from __future__ import annotations
 
 import json
@@ -17,21 +18,24 @@ from yobitsugi.core.parse import (
 
 
 class TestNormalizeSeverity:
-    @pytest.mark.parametrize("raw,expected", [
-        ("critical", "CRITICAL"),
-        ("CRITICAL", "CRITICAL"),
-        ("Crit", "CRITICAL"),
-        ("high", "HIGH"),
-        ("error", "HIGH"),
-        ("medium", "MEDIUM"),
-        ("moderate", "MEDIUM"),
-        ("warning", "MEDIUM"),
-        ("low", "LOW"),
-        ("info", "LOW"),
-        ("note", "LOW"),
-        ("", "UNKNOWN"),
-        ("garbage", "GARBAGE"),
-    ])
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("critical", "CRITICAL"),
+            ("CRITICAL", "CRITICAL"),
+            ("Crit", "CRITICAL"),
+            ("high", "HIGH"),
+            ("error", "HIGH"),
+            ("medium", "MEDIUM"),
+            ("moderate", "MEDIUM"),
+            ("warning", "MEDIUM"),
+            ("low", "LOW"),
+            ("info", "LOW"),
+            ("note", "LOW"),
+            ("", "UNKNOWN"),
+            ("garbage", "GARBAGE"),
+        ],
+    )
     def test_known_values(self, raw: str, expected: str) -> None:
         assert normalize_severity(raw) == expected
 
@@ -43,22 +47,25 @@ class TestNormalizeSeverity:
 
 
 class TestClassifyType:
-    @pytest.mark.parametrize("text,expected", [
-        ("sql injection vulnerability", "SQL_INJECTION"),
-        ("Possible XSS in template", "XSS"),
-        ("cross-site scripting", "XSS"),
-        ("hardcoded password detected", "HARDCODED_SECRET"),
-        ("api_key found", "HARDCODED_SECRET"),
-        ("Use of weak crypto md5", "WEAK_CRYPTO"),
-        ("SHA1 is broken", "WEAK_CRYPTO"),
-        ("pickle.loads is unsafe", "INSECURE_DESERIALIZATION"),
-        ("SSRF in url fetch", "SSRF"),
-        ("open redirect", "OPEN_REDIRECT"),
-        ("path traversal", "PATH_TRAVERSAL"),
-        ("shell command injection", "COMMAND_INJECTION"),
-        ("totally benign", "OTHER"),
-        ("", "OTHER"),
-    ])
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
+            ("sql injection vulnerability", "SQL_INJECTION"),
+            ("Possible XSS in template", "XSS"),
+            ("cross-site scripting", "XSS"),
+            ("hardcoded password detected", "HARDCODED_SECRET"),
+            ("api_key found", "HARDCODED_SECRET"),
+            ("Use of weak crypto md5", "WEAK_CRYPTO"),
+            ("SHA1 is broken", "WEAK_CRYPTO"),
+            ("pickle.loads is unsafe", "INSECURE_DESERIALIZATION"),
+            ("SSRF in url fetch", "SSRF"),
+            ("open redirect", "OPEN_REDIRECT"),
+            ("path traversal", "PATH_TRAVERSAL"),
+            ("shell command injection", "COMMAND_INJECTION"),
+            ("totally benign", "OTHER"),
+            ("", "OTHER"),
+        ],
+    )
     def test_classification(self, text: str, expected: str) -> None:
         assert classify_type(text) == expected
 
@@ -90,9 +97,24 @@ class TestFindingConstructor:
     def test_required_fields_present(self) -> None:
         f = finding("bandit", file="x.py", line=1)
         required = {
-            "id", "tool", "language", "file", "line", "end_line", "rule_id",
-            "type", "severity", "confidence", "title", "description", "code_snippet",
-            "cwe", "references", "remediation_hint", "package", "fixed_version",
+            "id",
+            "tool",
+            "language",
+            "file",
+            "line",
+            "end_line",
+            "rule_id",
+            "type",
+            "severity",
+            "confidence",
+            "title",
+            "description",
+            "code_snippet",
+            "cwe",
+            "references",
+            "remediation_hint",
+            "package",
+            "fixed_version",
         }
         assert required.issubset(f.keys())
 
@@ -101,11 +123,13 @@ class TestFindingConstructor:
         assert f["type"] == "SQL_INJECTION"
 
     def test_type_override_wins(self) -> None:
-        f = finding("safety", description="some sql thing", type_override="VULNERABLE_DEPENDENCY")
+        f = finding(
+            "pip-audit", description="some sql thing", type_override="VULNERABLE_DEPENDENCY"
+        )
         assert f["type"] == "VULNERABLE_DEPENDENCY"
 
     def test_package_without_file_becomes_dependency(self) -> None:
-        f = finding("safety", package="requests", file=None)
+        f = finding("pip-audit", package="requests", file=None)
         assert f["type"] == "VULNERABLE_DEPENDENCY"
 
     def test_confidence_uppercased(self) -> None:
@@ -120,21 +144,25 @@ class TestFindingConstructor:
 
 class TestBanditParser:
     def test_basic_finding(self) -> None:
-        raw = json.dumps({
-            "results": [{
-                "filename": "app.py",
-                "line_number": 10,
-                "line_range": [10],
-                "test_id": "B608",
-                "test_name": "hardcoded_sql_expressions",
-                "issue_severity": "HIGH",
-                "issue_confidence": "HIGH",
-                "issue_text": "Possible SQL injection",
-                "code": "query = f\"...\"",
-                "issue_cwe": {"id": 89},
-                "more_info": "https://bandit.readthedocs.io/B608",
-            }]
-        })
+        raw = json.dumps(
+            {
+                "results": [
+                    {
+                        "filename": "app.py",
+                        "line_number": 10,
+                        "line_range": [10],
+                        "test_id": "B608",
+                        "test_name": "hardcoded_sql_expressions",
+                        "issue_severity": "HIGH",
+                        "issue_confidence": "HIGH",
+                        "issue_text": "Possible SQL injection",
+                        "code": 'query = f"..."',
+                        "issue_cwe": {"id": 89},
+                        "more_info": "https://bandit.readthedocs.io/B608",
+                    }
+                ]
+            }
+        )
         out = PARSERS["bandit"](raw, Path("."))
         assert len(out) == 1
         f = out[0]
@@ -151,19 +179,23 @@ class TestBanditParser:
 
 class TestSemgrepParser:
     def test_basic_finding(self) -> None:
-        raw = json.dumps({
-            "results": [{
-                "check_id": "python.lang.security.injection.sql-injection",
-                "path": "src/app.py",
-                "start": {"line": 42},
-                "end": {"line": 42},
-                "extra": {
-                    "severity": "ERROR",
-                    "message": "SQL injection",
-                    "metadata": {"technology": ["python"]},
-                },
-            }]
-        })
+        raw = json.dumps(
+            {
+                "results": [
+                    {
+                        "check_id": "python.lang.security.injection.sql-injection",
+                        "path": "src/app.py",
+                        "start": {"line": 42},
+                        "end": {"line": 42},
+                        "extra": {
+                            "severity": "ERROR",
+                            "message": "SQL injection",
+                            "metadata": {"technology": ["python"]},
+                        },
+                    }
+                ]
+            }
+        )
         out = PARSERS["semgrep"](raw, Path("."))
         assert len(out) == 1
         f = out[0]
@@ -172,40 +204,26 @@ class TestSemgrepParser:
         assert f["severity"] == "HIGH"  # ERROR → HIGH
 
 
-class TestSafetyParser:
-    def test_list_format(self) -> None:
-        raw = json.dumps([{
-            "package_name": "requests",
-            "vulnerability_id": "CVE-2023-1234",
-            "advisory": "RCE",
-            "fixed_versions": ["2.31.0"],
-        }])
-        out = PARSERS["safety"](raw, Path("."))
-        assert len(out) == 1
-        assert out[0]["type"] == "VULNERABLE_DEPENDENCY"
-        assert out[0]["package"] == "requests"
-        assert out[0]["fixed_version"] == "2.31.0"
-
-    def test_dict_format(self) -> None:
-        raw = json.dumps({"vulnerabilities": [{
-            "package": "django", "cve": "CVE-2024-0001", "advisory": "XSS",
-        }]})
-        out = PARSERS["safety"](raw, Path("."))
-        assert len(out) == 1
-        assert out[0]["package"] == "django"
-
-
 class TestParseMain:
     def test_writes_findings_json(self, tmp_workspace: Path) -> None:
         raw_dir = tmp_workspace / "raw"
         raw_dir.mkdir()
-        (raw_dir / "bandit.json").write_text(json.dumps({
-            "results": [{
-                "filename": "a.py", "line_number": 1, "test_id": "B608",
-                "issue_severity": "HIGH", "test_name": "sqli",
-                "issue_text": "SQL injection",
-            }]
-        }))
+        (raw_dir / "bandit.json").write_text(
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "filename": "a.py",
+                            "line_number": 1,
+                            "test_id": "B608",
+                            "issue_severity": "HIGH",
+                            "test_name": "sqli",
+                            "issue_text": "SQL injection",
+                        }
+                    ]
+                }
+            )
+        )
         rc = parse.main(["--workspace", str(tmp_workspace)])
         assert rc == 0
         findings = json.loads((tmp_workspace / "findings.json").read_text())
@@ -230,10 +248,22 @@ class TestParseMain:
         raw_dir.mkdir()
         dup_finding = {
             "results": [
-                {"filename": "a.py", "line_number": 1, "test_id": "B608",
-                 "issue_severity": "HIGH", "test_name": "x", "issue_text": "x"},
-                {"filename": "a.py", "line_number": 1, "test_id": "B608",
-                 "issue_severity": "HIGH", "test_name": "x", "issue_text": "x"},
+                {
+                    "filename": "a.py",
+                    "line_number": 1,
+                    "test_id": "B608",
+                    "issue_severity": "HIGH",
+                    "test_name": "x",
+                    "issue_text": "x",
+                },
+                {
+                    "filename": "a.py",
+                    "line_number": 1,
+                    "test_id": "B608",
+                    "issue_severity": "HIGH",
+                    "test_name": "x",
+                    "issue_text": "x",
+                },
             ]
         }
         (raw_dir / "bandit.json").write_text(json.dumps(dup_finding))

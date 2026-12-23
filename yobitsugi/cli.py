@@ -1,61 +1,46 @@
 """yobitsugi CLI entrypoint — the *thin* binary half of a skill-first tool.
 
-yobitsugi is a **skill / plugin** for agentic AI editors (Claude Code, Codex,
-Cursor, Gemini CLI, Aider, OpenCode, GitHub Copilot CLI). The skill lives as
-markdown installed into each editor's plugin location and contains the whole
-orchestration runbook — it tells the host agent how to walk a security audit
-end to end. The host agent does the talking, the explaining, and the
-generation-and-application of fixes using its own LLM and edit tools.
+The skill (data/SKILL.md) is a runbook for the host AI assistant, which talks to
+the user, writes the fixes and applies them with its own edit tool. This CLI does
+only what needs a binary: run scanners, normalise and compare their results, keep
+the fix log, render reports, and manage scanner installs. It never calls an LLM
+and never edits the scanned repo.
 
-This CLI only does the things that genuinely need a binary:
+Run `yobitsugi --help` for the subcommands. `yobitsugi <path>` is shorthand for
+`yobitsugi scan <path>`.
 
-  - Run SAST/SCA scanners that ship as system binaries (bandit, semgrep,
-    pip-audit, gosec, brakeman, eslint, …) and normalise their output to a
-    unified `findings.json`.
-  - Render the workspace as tables / JSON the assistant can paste into chat.
-  - Install / uninstall the skill files into each supported editor's plugin
-    location.
-  - Manage the optional isolated scanner venv at `~/.yobitsugi/tools/venv/`
-    (or, with `--ephemeral-tools`, a temp-dir variant that's deleted at the
-    end of one invocation).
-
-There is **no `yobitsugi run`**, no `apply`, no `rollback`, no LLM provider
-config and no fix generation in the CLI any more. Those responsibilities now
-live in the host AI assistant — see `data/SKILL.md` for the runbook.
-
-Subcommands:
-  yobitsugi scan <path> [--ephemeral-tools] [--out <ws>]
-  yobitsugi summary <workspace> [--format rich|markdown|json]
-  yobitsugi findings <workspace> [--severity ...] [--type ...] [--json]
-  yobitsugi list-scanners
-  yobitsugi install-scanners [--all]
-  yobitsugi uninstall-scanners
-  yobitsugi install [--platform <name>] [--scope user|project]
-  yobitsugi uninstall [--platform <name>] [--scope user|project]
-  yobitsugi list-platforms
-  yobitsugi detect-platforms
-  yobitsugi version
-
-Positional shortcut: `yobitsugi <path>` is rewritten to `yobitsugi scan <path>`
-so the slash-command pattern (`/yobitsugi .` inside any supported assistant)
-hits the read-only scan path by default.
+Exit codes of `scan`: 0 done · 1/2 usage or setup problem · 3 findings at or above
+--fail-on · 4 a scanner failed and --strict was given.
 """
+
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import io
 import json
-import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from yobitsugi import __version__
 from yobitsugi.installers import INSTALLERS, get_installer
 
 KNOWN_SUBCOMMANDS = {
-    "version", "list-platforms", "detect-platforms", "install", "uninstall",
-    "scan", "findings", "summary",
-    "install-scanners", "uninstall-scanners", "list-scanners",
+    "version",
+    "list-platforms",
+    "detect-platforms",
+    "install",
+    "uninstall",
+    "scan",
+    "findings",
+    "summary",
+    "record",
+    "diff",
+    "report",
+    "install-scanners",
+    "uninstall-scanners",
+    "list-scanners",
     "bootstrap",
 }
 
@@ -91,8 +76,10 @@ def cmd_install(args: argparse.Namespace) -> int:
     else:
         platforms = [n for n, cls in INSTALLERS.items() if cls().is_present()]
         if not platforms:
-            print("No supported assistants detected. Pass --platform to force install.",
-                  file=sys.stderr)
+            print(
+                "No supported assistants detected. Pass --platform to force install.",
+                file=sys.stderr,
+            )
             return 1
         print(f"Detected assistants: {', '.join(platforms)}")
 
@@ -119,125 +106,133 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     return 0
 
 
+EXIT_FINDINGS = 3
+EXIT_INCOMPLETE = 4
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
-    """Scan-only: detect → run scanners → parse to findings.json.
+    """detect → scan → parse → snapshot → summary. Read-only for the scanned repo."""
+    from yobitsugi.core import detect, fixes, parse, scan
 
-    This is the entire CLI surface that a host agent needs. After this returns,
-    the workspace contains `languages.json`, `scan_report.json`, `findings.json`,
-    and per-scanner raw outputs under `raw/`. The agent reads findings.json,
-    walks the user through each finding, and applies fixes itself.
-    """
-    from yobitsugi.core import detect, parse, scan
-
+    root = args.path.resolve()
+    if not root.is_dir():
+        print(f"error: {args.path} is not a directory", file=sys.stderr)
+        return 1
     workspace = args.out or (
-        Path.home() / ".yobitsugi"
-        / f"{args.path.name}-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        Path.home()
+        / ".yobitsugi"
+        / f"{root.name or 'root'}-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
     )
-    workspace.mkdir(parents=True, exist_ok=True)
+    # Findings describe how to attack the repo, so keep them private to the user.
+    workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+    previous = fixes.previous_root(workspace)
+    if previous and previous != str(root):
+        print(
+            f"error: {workspace} holds scans of {previous}, not {root}. Use another --out.",
+            file=sys.stderr,
+        )
+        return 1
     print(f"workspace: {workspace}")
 
-    # Forward parallelism flags to core.scan.main. Sequential beats concurrency
-    # when both are passed (sequential is the explicit "I want a deterministic
-    # serial run" escape hatch).
-    scan_argv = ["--workspace", str(workspace), "--root", str(args.path)]
+    scan_argv = ["--workspace", str(workspace), "--root", str(root)]
     if args.sequential:
         scan_argv.append("--sequential")
     elif args.concurrency is not None:
         scan_argv.extend(["--concurrency", str(args.concurrency)])
+    if args.verify_secrets:
+        scan_argv.append("--verify-secrets")
     if args.only:
         scan_argv.extend(["--only", *args.only])
+    if args.extra:
+        scan_argv.extend(["--with", *args.extra])
 
     def _go() -> int:
-        for label, fn, argv in (
-            ("detect", detect.main, ["--root", str(args.path), "--out", str(workspace)]),
-            ("scan",   scan.main,   scan_argv),
-            ("parse",  parse.main,  ["--workspace", str(workspace)]),
-        ):
-            print(f"\n=== {label} ===")
-            rc = fn(argv)
-            if rc != 0:
-                return rc
-
-        findings_path = workspace / "findings.json"
-        if findings_path.exists():
-            findings = json.loads(findings_path.read_text())
-            by_sev: dict[str, int] = {}
-            for f in findings:
-                by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
-            print(f"\n{len(findings)} findings: " +
-                  ", ".join(f"{k}={v}" for k, v in sorted(by_sev.items())))
+        print("\n=== detect ===")
+        if rc := detect.main(["--root", str(root), "--out", str(workspace)]):
+            return rc
+        print("\n=== scan ===")
+        rc, secrets = scan.run(scan_argv)
+        if rc:
+            return rc
+        print("\n=== parse ===")
+        if rc := parse.main(["--workspace", str(workspace)], secrets=secrets):
+            return rc
+        number = fixes.snapshot(workspace)
 
         from yobitsugi.core import summary as summary_mod
+
         summary_mod.render(workspace, mode="rich")
-        return 0
+        if number > 1:
+            _print_diff(fixes.build_status(workspace))
+        return _gate(workspace, args)
 
-    return _with_optional_ephemeral_tools(_go, args, root=args.path)
+    return _with_optional_ephemeral_tools(_go, args, root=root)
 
 
-def _with_optional_ephemeral_tools(fn, args: argparse.Namespace, root: Path) -> int:
-    """If --ephemeral-tools was passed, run `fn` inside an ephemeral venv that
-    holds just the pip-installable scanners we need, then delete it. Otherwise
-    run `fn` against the persistent ~/.yobitsugi/tools/venv/ (or the user's PATH)."""
-    if not getattr(args, "ephemeral_tools", False):
+def _gate(workspace: Path, args: argparse.Namespace) -> int:
+    """Turn the result into an exit code for CI."""
+    from yobitsugi.core import fixes
+    from yobitsugi.core.parse import SEVERITY_ORDER
+
+    status = fixes.build_status(workspace)
+    failed = [s["name"] for s in status["scanners"] if s["status"] in ("error", "timeout")]
+    if args.fail_on:
+        limit = SEVERITY_ORDER.index(args.fail_on.upper())
+        blocking = [
+            f
+            for f in status["findings"]
+            if f["present"]
+            and f["outcome"] not in fixes.DISPOSITIONS
+            and SEVERITY_ORDER.index(f["severity"]) <= limit
+        ]
+        if blocking:
+            print(f"[gate] FAILED: {len(blocking)} finding(s) at or above {args.fail_on.upper()}")
+            return EXIT_FINDINGS
+        print(f"[gate] passed: no findings at or above {args.fail_on.upper()}")
+        if failed and not args.strict:
+            print(
+                f"[gate] warning: {', '.join(failed)} did not complete; use --strict to fail on this"
+            )
+    if failed and args.strict:
+        print(f"[gate] FAILED: scanner(s) did not complete: {', '.join(failed)}")
+        return EXIT_INCOMPLETE
+    return 0
+
+
+def _with_optional_ephemeral_tools(
+    fn: Callable[[], int],
+    args: argparse.Namespace,
+    root: Path,
+) -> int:
+    """With --ephemeral-tools, install what this repo needs into a temp dir, run
+    `fn`, and delete it. Otherwise run `fn` with whatever is already installed."""
+    if not args.ephemeral_tools:
         return fn()
 
-    from yobitsugi.core import tools
+    from yobitsugi.core import scan, tools
 
     registry = _load_scanner_registry()
     languages = _quick_detect_languages(root)
-
-    import shutil as _shutil
+    wanted, _ = scan.select_scanners(registry, languages, args.only, args.extra)
+    names = [s["name"] for s in wanted]
 
     with tools.ephemeral_tools_dir() as tmp:
-        print(f"[ephemeral-tools] managed venv: {tmp / 'venv'}")
-        print("[ephemeral-tools] installing scanners for detected languages: "
-              f"{', '.join(languages) if languages else '(none yet)'}")
-
-        # ── Python scanners → pip-install into the ephemeral venv ──────────
-        installed, failed = tools.install_missing_pip_scanners(registry, languages=languages)
+        print(
+            f"[ephemeral-tools] {tmp} (detected: {', '.join(languages) or 'nothing'})", flush=True
+        )
+        # Pre-filtered to the scanners this run will use.
+        installed, failed = tools.install_missing_pip_scanners({"selected": wanted}, languages=None)
         if installed:
             print(f"[ephemeral-tools] installed: {', '.join(installed)}")
         if failed:
-            print(f"[ephemeral-tools] failed to install: {', '.join(failed)} "
-                  "(scan will continue and mark those scanners as skipped)")
+            print(f"[ephemeral-tools] failed to install: {', '.join(failed)}")
 
-        # ── trufflehog → drop the Go binary next to the venv ──────────────
-        # trufflehog can't live in a Python venv, but the managed tools dir
-        # is on the same ephemeral lifecycle: ephemeral_tools_dir() created
-        # it and will rmtree it on exit. The PATH-prepend in core.scan picks
-        # it up alongside the pip scanners.
-        if not getattr(args, "no_fetch_native", False) and _shutil.which("trufflehog") is None:
-            print("[ephemeral-tools] fetching trufflehog (Go binary, not pip-installable)…",
-                  end=" ", flush=True)
-            ok, msg = tools.install_trufflehog_into_tools_dir()
-            print("ok" if ok else "FAILED")
-            if not ok:
-                print(f"      {msg}")
-                print("      scan will continue; trufflehog will be marked skipped. "
-                      "Pre-install with `yobitsugi bootstrap` or pass --no-fetch-native to silence.")
-
-        # ── eslint → npm-install into the managed tools dir ───────────────
-        # eslint is a Node.js binary, same story as trufflehog. The bundled
-        # default config (data/eslint-security.eslintrc.json) lights up
-        # eslint-plugin-security if the target repo has no eslint config of
-        # its own. Skipped when the repo doesn't have JS/TS code OR when npm
-        # isn't on PATH (we print a hint and continue).
-        wants_eslint = any(lang in languages for lang in ("JavaScript", "TypeScript"))
-        if (
-            wants_eslint
-            and not getattr(args, "no_fetch_native", False)
-            and _shutil.which("eslint") is None
-        ):
-            print("[ephemeral-tools] installing eslint via npm (JS/TS detected)…",
-                  end=" ", flush=True)
-            ok, msg = tools.install_eslint_into_tools_dir()
-            print("ok" if ok else "SKIPPED")
-            if not ok:
-                # Most common cause: no `npm` on PATH. The function returns
-                # an actionable message in that case.
-                print(f"      {msg}")
-                print("      scan will continue; eslint will be marked skipped.")
-
+        if not args.no_fetch_native:
+            results = tools.install_missing_native_tools(names)
+            if "eslint" in names and tools.which("eslint") is None:
+                results.append(("eslint", *tools.install_eslint_into_tools_dir()))
+            for _name, ok, msg in results:
+                print(f"[ephemeral-tools] {'' if ok else 'FAILED: '}{msg}", flush=True)
         try:
             return fn()
         finally:
@@ -262,9 +257,10 @@ def cmd_findings(args: argparse.Namespace) -> int:
     if not findings_path.exists():
         print(f"no findings.json in {args.workspace}", file=sys.stderr)
         return 1
-    findings = json.loads(findings_path.read_text())
+    findings = json.loads(findings_path.read_text(encoding="utf-8"))
     if args.severity:
-        findings = [f for f in findings if f["severity"] in args.severity]
+        wanted = {s.upper() for s in args.severity}
+        findings = [f for f in findings if f["severity"] in wanted]
     if args.type:
         findings = [f for f in findings if f["type"] in args.type]
     if args.json:
@@ -293,164 +289,174 @@ def cmd_summary(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_scanner_registry() -> dict:
-    """Load yobitsugi/data/scanners.yaml without making `yaml` a hard CLI dep."""
-    import yaml
+def cmd_record(args: argparse.Namespace) -> int:
+    """Log what was done about one finding."""
+    from yobitsugi.core import fixes
 
-    pkg_root = Path(__file__).resolve().parent
-    with (pkg_root / "data" / "scanners.yaml").open(encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+    try:
+        entry = fixes.record(
+            args.workspace,
+            args.id,
+            args.status,
+            args.summary,
+            files=args.files,
+            old_version=args.old_version,
+            new_version=args.new_version,
+        )
+    except fixes.FixError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"recorded {entry['id']}: {entry['status']} — {entry['summary']}")
+    return 0
+
+
+def _print_diff(status: dict) -> None:
+    from yobitsugi.core import fixes
+
+    print(f"Compared {status['scans']} scan(s):")
+    for outcome in ("fixed", "open", "new", "unverified", *fixes.DISPOSITIONS):
+        rows = [r for r in status["findings"] if r["outcome"] == outcome]
+        if not rows and outcome not in ("fixed", "open", "new"):
+            continue
+        print(f"\n{outcome}: {len(rows)}")
+        for r in rows:
+            print(f"  {r['id']}  {r['severity']:<8}  {fixes.location(r)}  {r['title'][:80]}")
+            if detail := fixes.how_fixed(r):
+                print(f"      {detail}")
+            if outcome == "unverified":
+                print(f"      {r['verification']}")
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    """Compare the first and latest scan. Exit 1 if anything new appeared."""
+    from yobitsugi.core import fixes
+
+    try:
+        status = fixes.build_status(args.workspace)
+    except fixes.FixError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(status, indent=2, ensure_ascii=False))
+    else:
+        _print_diff(status)
+    return 1 if status["counts"]["new"] else 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    from yobitsugi.core import fixes, report
+
+    try:
+        text = report.render(args.workspace, args.format)
+    except fixes.FixError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if args.output:
+        args.output.write_text(text + "\n", encoding="utf-8")
+        print(f"wrote {args.output}")
+    else:
+        print(text)
+    return 0
+
+
+def _load_scanner_registry() -> dict:
+    from yobitsugi.core import scan
+
+    return scan.load_registry()
 
 
 def cmd_list_scanners(_args: argparse.Namespace) -> int:
-    """Print every known scanner, its install method, and whether the binary is on PATH."""
-    import shutil as _shutil
-
+    """Print every known scanner, what it covers, and whether it is available."""
     from yobitsugi.core import tools
 
-    registry = _load_scanner_registry()
-    plans = tools.build_install_plans(registry)
-    venv_bin = tools.tools_bin_path() if tools.venv_exists() else None
+    covers: dict[str, list[str]] = {}
+    scanners: dict[str, dict] = {}
+    for lang, entries in _load_scanner_registry().items():
+        for s in entries or []:
+            covers.setdefault(s["name"], []).append("any" if lang == "_cross_language" else lang)
+            scanners[s["name"]] = s
 
-    print(f"{'scanner':<14}  {'method':<8}  {'installed':<11}  {'package / hint'}")
+    print(f"{'scanner':<14}  {'available':<9}  {'covers':<24}  install")
     print("-" * 90)
-    for plan in plans:
-        on_path = _shutil.which(plan.name) is not None
-        in_venv = venv_bin is not None and (venv_bin / plan.name).exists()
-        installed = "yes" if (on_path or in_venv) else "no"
-        if in_venv and not on_path:
-            installed += " (venv)"
-        detail = plan.package or plan.hint or "—"
-        print(f"  {plan.name:<12}  {plan.method:<8}  {installed:<11}  {detail}")
+    for name, s in scanners.items():
+        install = s.get("install") or {}
+        how = (
+            f"yobitsugi install-scanners ({install['package']})"
+            if install.get("method") == "pip"
+            else install.get("hint") or install.get("method", "manual")
+        )
+        available = "yes" if tools.which(s["binary"]) else "no"
+        opt = " [opt-in]" if s.get("optional") else ""
+        print(f"{name:<14}  {available:<9}  {', '.join(covers[name]) + opt:<24}  {how}")
     return 0
 
 
 def cmd_install_scanners(args: argparse.Namespace) -> int:
-    """Auto-install the Python scanners into yobitsugi's isolated venv."""
-    import shutil as _shutil
-
+    """Install the Python scanners into yobitsugi's isolated venv."""
     from yobitsugi.core import tools
 
     registry = _load_scanner_registry()
-
-    if args.all:
-        targets = tools.build_install_plans(registry)
-    else:
-        venv_bin = tools.tools_bin_path() if tools.venv_exists() else None
-        missing_binaries = set()
-        for _lang, scanners in registry.items():
-            for s in scanners:
-                binary = s["binary"]
-                on_path = _shutil.which(binary) is not None
-                in_venv = venv_bin is not None and (venv_bin / binary).exists()
-                if not (on_path or in_venv):
-                    missing_binaries.add(binary)
-        targets = tools.build_install_plans(registry, missing_binaries=missing_binaries)
-
-    pip_targets = [p for p in targets if p.method == "pip" and not p.already_installed]
+    binaries = {s["binary"] for entries in registry.values() for s in entries or []}
+    missing = binaries if args.all else {b for b in binaries if tools.which(b) is None}
+    targets = tools.build_install_plans(registry, missing_binaries=missing)
+    pip_targets = [
+        p for p in targets if p.method == "pip" and (args.all or not p.already_installed)
+    ]
     other_targets = [p for p in targets if p.method != "pip"]
 
+    failures: list[str] = []
     if pip_targets:
         print(f"[install-scanners] managed venv: {tools.VENV_DIR}")
-        print(f"[install-scanners] installing {len(pip_targets)} Python scanner(s)...")
         tools.ensure_venv()
-        failures: list[str] = []
         for plan in pip_targets:
             print(f"  - {plan.name} ({plan.package})", end=" ... ", flush=True)
             ok, msg = tools.install_python_tool(plan.name, plan.package or plan.name)
-            print("ok" if ok else "FAILED")
+            print(("ok: " if ok else "FAILED: ") + msg)
             if not ok:
-                print(f"      {msg}")
                 failures.append(plan.name)
-        if failures:
-            print(f"\n[install-scanners] {len(failures)} failed: {', '.join(failures)}")
-            return 1
     else:
         print("[install-scanners] no Python scanners need installing.")
 
     if other_targets:
-        print("\n[install-scanners] non-Python scanners (manual install required):")
+        print("\n[install-scanners] non-Python scanners:")
         for plan in other_targets:
-            hint = plan.hint or f"install via {plan.method}"
-            print(f"  - {plan.name:<14}  {hint}")
-
-    print(
-        "\n[install-scanners] done. `yobitsugi scan` will now find the installed tools "
-        "automatically (the managed venv is prepended to PATH for scanner subprocesses)."
-    )
+            print(f"  - {plan.name:<14}  {plan.hint or f'install via {plan.method}'}")
+    if failures:
+        print(f"\n[install-scanners] {len(failures)} failed: {', '.join(failures)}")
+        return 1
     return 0
 
 
 def cmd_bootstrap(args: argparse.Namespace) -> int:
-    """Install the native scanners that can't be packaged inside a Python wheel.
+    """Install the non-Python scanners into ~/.yobitsugi/tools/, without sudo."""
+    from yobitsugi.core import tools
 
-    Right now that's just trufflehog (a Go binary). We delegate to the system
-    package manager the user already has (brew on macOS, apt on Debian/Ubuntu,
-    dnf/yum on Fedora). The Python-installable scanners are already in the
-    wheel — see pyproject.toml's [project] dependencies.
-    """
-    import platform
-    import shutil as _shutil
-
-    # Map: scanner binary name → list of (manager, install command). First
-    # manager that's actually on PATH wins.
-    candidates: dict[str, list[tuple[str, list[str]]]] = {
-        "trufflehog": [
-            ("brew",    ["brew", "install", "trufflehog"]),
-            ("apt",     ["sudo", "apt-get", "install", "-y", "trufflehog"]),
-            ("dnf",     ["sudo", "dnf", "install", "-y", "trufflehog"]),
-            ("yum",     ["sudo", "yum", "install", "-y", "trufflehog"]),
-        ],
-        "eslint": [
-            # `npm install -g` is the canonical install path. We bundle the
-            # security plugin and the TypeScript parser too — same set as the
-            # ephemeral install in tools.install_eslint_into_tools_dir().
-            ("npm", [
-                "npm", "install", "-g",
-                "eslint@^8.57",
-                "eslint-plugin-security@^3",
-                "@typescript-eslint/parser@^7",
-                "@typescript-eslint/eslint-plugin@^7",
-            ]),
-        ],
-    }
-
-    targets = args.scanner or list(candidates.keys())
+    available = [*tools.NATIVE_TOOLS, "eslint"]
     rc = 0
-    for name in targets:
-        if name not in candidates:
-            print(f"[bootstrap] unknown scanner: {name}")
+    for name in args.scanner or available:
+        if name not in available:
+            print(f"[bootstrap] unknown scanner: {name} (choose from {', '.join(available)})")
             rc = 1
             continue
-        if _shutil.which(name) is not None:
-            print(f"[bootstrap] {name}: already installed (on PATH).")
+        if found := tools.which(name):
+            print(f"[bootstrap] {name}: already installed at {found}")
             continue
-
-        plan = None
-        for manager, cmd in candidates[name]:
-            if _shutil.which(manager):
-                plan = (manager, cmd)
-                break
-
-        if plan is None:
-            mgrs = ", ".join(m for m, _ in candidates[name])
-            print(
-                f"[bootstrap] {name}: no supported package manager found on PATH "
-                f"(looked for: {mgrs}). On {platform.system()}, install manually — "
-                f"see https://github.com/trufflesecurity/trufflehog#installation"
-            )
-            rc = 1
-            continue
-
-        manager, cmd = plan
-        print(f"[bootstrap] {name}: installing via {manager} → {' '.join(cmd)}")
         if args.dry_run:
+            what = (
+                f"npm install {' '.join(tools.ESLINT_PACKAGES)}"
+                if name == "eslint"
+                else f"download {tools.NATIVE_TOOLS[name].repo} {tools.NATIVE_TOOLS[name].version} "
+                "(checksum verified)"
+            )
+            print(f"[bootstrap] {name}: would {what} into {tools.TOOLS_DIR}")
             continue
-        result = subprocess.run(cmd)  # noqa: S603 — cmd is constructed from the static map above
-        if result.returncode != 0:
-            print(f"[bootstrap] {name}: install failed (exit {result.returncode}).")
-            rc = 1
-
+        ok, msg = (
+            tools.install_eslint_into_tools_dir()
+            if name == "eslint"
+            else tools.install_native_tool(name)
+        )
+        print(f"[bootstrap] {'' if ok else 'FAILED: '}{msg}")
+        rc = rc if ok else 1
     return rc
 
 
@@ -475,25 +481,32 @@ def build_parser() -> argparse.ArgumentParser:
             "and GitHub Copilot CLI."
         ),
     )
+    p.add_argument("--version", action="version", version=f"yobitsugi {__version__}")
     sub = p.add_subparsers(dest="cmd")
 
-    sub.add_parser("version", help="Print version and exit."
-                   ).set_defaults(func=cmd_version)
-    sub.add_parser("list-platforms",
-                   help="List all supported AI assistants and whether each is installed."
-                   ).set_defaults(func=cmd_list_platforms)
-    sub.add_parser("detect-platforms",
-                   help="Print only the assistants detected on this machine."
-                   ).set_defaults(func=cmd_detect_platforms)
+    sub.add_parser("version", help="Print version and exit.").set_defaults(func=cmd_version)
+    sub.add_parser(
+        "list-platforms", help="List all supported AI assistants and whether each is installed."
+    ).set_defaults(func=cmd_list_platforms)
+    sub.add_parser(
+        "detect-platforms", help="Print only the assistants detected on this machine."
+    ).set_defaults(func=cmd_detect_platforms)
 
     p_install = sub.add_parser(
         "install",
         help="Register the /yobitsugi skill with an AI assistant.",
     )
-    p_install.add_argument("--platform", choices=sorted(INSTALLERS),
-                           help="Install for one specific assistant. Default: every detected one.")
-    p_install.add_argument("--scope", choices=["user", "project"], default="user",
-                           help="Install globally (user) or in the current repo (project).")
+    p_install.add_argument(
+        "--platform",
+        choices=sorted(INSTALLERS),
+        help="Install for one specific assistant. Default: every detected one.",
+    )
+    p_install.add_argument(
+        "--scope",
+        choices=["user", "project"],
+        default="user",
+        help="Install globally (user) or in the current repo (project).",
+    )
     p_install.set_defaults(func=cmd_install)
 
     p_uninstall = sub.add_parser("uninstall", help="Remove the /yobitsugi skill.")
@@ -510,40 +523,49 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_scan.add_argument("path", type=Path)
-    p_scan.add_argument("--out", type=Path,
-                        help="Workspace dir (default: ~/.yobitsugi/<name>-<ts>/).")
     p_scan.add_argument(
-        "--ephemeral-tools", action="store_true",
-        help=(
-            "Install required pip scanners into a throwaway venv just for this "
-            "scan, then delete it when findings.json is written. Recommended "
-            "default for the slash-command-style `/yobitsugi .` invocation."
-        ),
+        "--out", type=Path, help="Workspace dir (default: ~/.yobitsugi/<name>-<ts>/)."
     )
     p_scan.add_argument(
-        "--concurrency", type=int, default=None,
-        help=(
-            "Max scanners to run in parallel. Default 6 (overridable via the "
-            "YOBITSUGI_SCAN_CONCURRENCY env var). Each scanner is a subprocess "
-            "so threads scale fine — the practical cap is disk/CPU on the host."
-        ),
+        "--ephemeral-tools",
+        action="store_true",
+        help="Install the scanners this repo needs into a temp dir and delete it afterwards.",
     )
     p_scan.add_argument(
-        "--sequential", action="store_true",
-        help="Force scanners to run one at a time. Useful for debugging.",
+        "--no-fetch-native",
+        action="store_true",
+        help="With --ephemeral-tools, install only the pip scanners (no binary or npm downloads).",
     )
     p_scan.add_argument(
-        "--only", nargs="*",
-        help="Restrict the scan to specific scanner names (e.g. --only bandit semgrep).",
+        "--concurrency",
+        type=int,
+        default=None,
+        help="Max scanners to run in parallel (default 6, or $YOBITSUGI_SCAN_CONCURRENCY).",
+    )
+    p_scan.add_argument("--sequential", action="store_true", help="Run scanners one at a time.")
+    p_scan.add_argument("--only", nargs="+", metavar="SCANNER", help="Run only these scanners.")
+    p_scan.add_argument(
+        "--with",
+        dest="extra",
+        nargs="+",
+        metavar="SCANNER",
+        help="Also run these opt-in scanners (e.g. checkov).",
     )
     p_scan.add_argument(
-        "--no-fetch-native", action="store_true",
-        help=(
-            "With --ephemeral-tools, don't auto-download the trufflehog binary "
-            "into the temp tools dir. Use this if you've already installed "
-            "trufflehog via `yobitsugi bootstrap` (or brew/apt) or if you're "
-            "running offline."
-        ),
+        "--verify-secrets",
+        action="store_true",
+        help="Let trufflehog test each candidate secret against its provider's API.",
+    )
+    p_scan.add_argument(
+        "--fail-on",
+        type=str.lower,
+        choices=["critical", "high", "medium", "low"],
+        help=f"Exit {EXIT_FINDINGS} if there are findings at or above this severity.",
+    )
+    p_scan.add_argument(
+        "--strict",
+        action="store_true",
+        help=f"Exit {EXIT_INCOMPLETE} if any scanner fails or times out.",
     )
     p_scan.set_defaults(func=cmd_scan)
 
@@ -567,10 +589,38 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["rich", "markdown", "json"],
         default="rich",
         help="'rich' = colored terminal tables (default), "
-             "'markdown' = drop-into-chat markdown tables for AI assistants, "
-             "'json' = structured data.",
+        "'markdown' = drop-into-chat markdown tables for AI assistants, "
+        "'json' = structured data.",
     )
     p_sum.set_defaults(func=cmd_summary)
+
+    p_rec = sub.add_parser("record", help="Log what was done about a finding.")
+    p_rec.add_argument("workspace", type=Path)
+    p_rec.add_argument("id", help="Finding id, or a unique prefix of it.")
+    p_rec.add_argument(
+        "--status", required=True, choices=["applied", "skipped", "false-positive", "accepted-risk"]
+    )
+    p_rec.add_argument("--summary", required=True, help="What was changed, or why it was not.")
+    p_rec.add_argument("--files", nargs="+", help="Files changed by the fix.")
+    p_rec.add_argument("--old-version", help="For dependency upgrades.")
+    p_rec.add_argument("--new-version", help="For dependency upgrades.")
+    p_rec.set_defaults(func=cmd_record)
+
+    p_diff = sub.add_parser(
+        "diff",
+        help="Compare the first and latest scan: fixed, open, new. Exit 1 if anything is new.",
+    )
+    p_diff.add_argument("workspace", type=Path)
+    p_diff.add_argument("--json", action="store_true")
+    p_diff.set_defaults(func=cmd_diff)
+
+    p_rep = sub.add_parser("report", help="Report how every finding was fixed and verified.")
+    p_rep.add_argument("workspace", type=Path)
+    p_rep.add_argument(
+        "--format", choices=["markdown", "html", "json", "sarif"], default="markdown"
+    )
+    p_rep.add_argument("--output", "-o", type=Path, help="Write to a file instead of stdout.")
+    p_rep.set_defaults(func=cmd_report)
 
     sub.add_parser(
         "list-scanners",
@@ -579,14 +629,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_is = sub.add_parser(
         "install-scanners",
-        help=(
-            "Install missing Python scanners (bandit/safety/pip-audit/semgrep/flawfinder) "
-            "into yobitsugi's isolated venv at ~/.yobitsugi/tools/venv/. "
-            "Prints install hints for non-Python scanners."
-        ),
+        help="Install missing Python scanners into yobitsugi's isolated venv.",
     )
     p_is.add_argument(
-        "--all", action="store_true",
+        "--all",
+        action="store_true",
         help="Install every supported Python scanner, even ones already on PATH.",
     )
     p_is.set_defaults(func=cmd_install_scanners)
@@ -598,20 +645,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_boot = sub.add_parser(
         "bootstrap",
-        help=(
-            "Install native scanners that aren't pip-installable (currently "
-            "just trufflehog) via the system package manager. The Python "
-            "scanners — bandit, safety, pip-audit, semgrep, flawfinder, and "
-            "shellcheck-py — are already bundled in the wheel."
-        ),
+        help="Install trufflehog, osv-scanner, hadolint and eslint into ~/.yobitsugi/tools/.",
     )
     p_boot.add_argument(
-        "scanner", nargs="*",
+        "scanner",
+        nargs="*",
         help="Which scanners to install. Default: all not-yet-installed native scanners.",
     )
     p_boot.add_argument(
-        "--dry-run", action="store_true",
-        help="Print the install command(s) without running them.",
+        "--dry-run",
+        action="store_true",
+        help="Show what would be installed, without doing it.",
     )
     p_boot.set_defaults(func=cmd_bootstrap)
 
@@ -620,10 +664,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     # Positional shortcut: `yobitsugi <path>` → `yobitsugi scan <path>`.
-    # Previously this aliased to `run`, but the end-to-end pipeline has moved
-    # into the skill (the host assistant orchestrates fix generation).
     if argv is None:
         argv = sys.argv[1:]
+        # Windows consoles default to a legacy code page that can't print "→" or "✓".
+        for stream in (sys.stdout, sys.stderr):
+            if isinstance(stream, io.TextIOWrapper):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     if argv and argv[0] not in KNOWN_SUBCOMMANDS and not argv[0].startswith("-"):
         argv = ["scan", *argv]
 

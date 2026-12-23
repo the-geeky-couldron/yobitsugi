@@ -78,11 +78,16 @@ def _parse_text_tool(raw: str, root: Path) -> list[dict]:
         m = re.match(r"^(?P<file>.+?):(?P<line>\d+):\s*\[(?P<level>\d)\]\s*(?P<msg>.+)$", line)
         if not m:
             continue
-        out.append(finding(
-            "<tool>",
-            file=m["file"], line=int(m["line"]),
-            rule_id=m["level"], title=m["msg"][:120], description=m["msg"],
-        ))
+        out.append(
+            finding(
+                "<tool>",
+                file=m["file"],
+                line=int(m["line"]),
+                rule_id=m["level"],
+                title=m["msg"][:120],
+                description=m["msg"],
+            )
+        )
     return out
 ```
 

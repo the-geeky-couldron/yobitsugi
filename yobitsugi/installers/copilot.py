@@ -3,6 +3,7 @@
 GitHub Copilot CLI supports custom instruction files. We write one to
 ~/.config/github-copilot/intellij/instructions/ (Linux) or platform-equivalent.
 """
+
 from __future__ import annotations
 
 import platform

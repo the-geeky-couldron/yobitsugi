@@ -1,0 +1,39 @@
+{
+ "version": "1.190.0",
+ "results": [
+  {
+   "check_id": "py-shell-true",
+   "path": "app.py",
+   "start": {
+    "line": 3,
+    "col": 5,
+    "offset": 40
+   },
+   "end": {
+    "line": 3,
+    "col": 35,
+    "offset": 70
+   },
+   "extra": {
+    "message": "Command injection: shell=True",
+    "metadata": {
+     "cwe": [
+      "CWE-78: OS Command Injection"
+     ],
+     "technology": [
+      "python"
+     ],
+     "references": [
+      "https://cwe.mitre.org/data/definitions/78.html"
+     ]
+    },
+    "severity": "ERROR",
+    "fingerprint": "requires login",
+    "lines": "requires login",
+    "validation_state": "NO_VALIDATOR",
+    "engine_kind": "OSS"
+   }
+  }
+ ],
+ "errors": []
+}

@@ -1,118 +1,91 @@
 # scanners.yaml — registry of vulnerability scanners.
 #
-# Add a new scanner with:
-#   <Language>:
-#     - name: scanner_name           # Used as the parser key in parse_reports.py
-#       binary: scanner_bin          # What's checked with `which`
-#       command: 'scanner ... -o {out}'   # {root} = repo, {out} = output path
-#       output: json                 # 'json' | 'xml' | 'txt' | 'inline_stdout'
-#       timeout: 600                 # Seconds, optional. Default 600.
-#       install:                     # Installation metadata
-#         method: pip                # pip | npm | go | gem | cargo | system | manual
-#         package: scanner_name      # Package name on the registry (pip/npm/cargo/etc.)
-#         hint: "brew install x"     # Human-readable command for manual installs
+# Every command is an argument LIST and is executed without a shell, so paths
+# containing spaces or shell metacharacters are safe.
 #
-# If `output: inline_stdout`, run_scanners.py captures stdout into {out} for you.
-# The _cross_language section runs regardless of detected languages.
+#   <Language>:                    # a key produced by core/detect.py
+#     - name: tool                 # also the key in core/parse.py PARSERS
+#       binary: tool               # looked up on PATH
+#       command: [tool, "{root}"]  # see placeholders below
+#       output: stdout             # stdout | stderr | file ({out})
+#       format: json               # json | xml | txt   (raw file extension)
+#       ok_codes: [0, 1]           # exit codes that mean "completed". Default [0].
+#       timeout: 600               # seconds. Default 600.
+#       optional: true             # only runs when named with --with / --only
+#       install: {method: pip|npm|go|gem|cargo|system|binary|manual, package: x, hint: "..."}
 #
-# `install.method: pip` tools are auto-installable into yobitsugi's isolated venv at
-# ~/.yobitsugi/tools/venv/ via `yobitsugi install-scanners`. Other methods (npm/go/etc.)
-# are printed as install hints; the user runs them in their own runtime sandbox.
+# Placeholders: {root} {out} {file} {files} {exclude_file} {eslint_config}
+#   {files}                expands to one argument per matching file
+#   {semgrep_configs}      expands to one --config argument per rule pack
+#   {semgrep_excludes}     expands to one --exclude argument per skipped directory
+#   {bandit_excludes}      comma-separated globs for the skipped directories
+#   {osv_lockfiles}        expands to one -L argument per matching file
+#
+# Scope (at most one; default is one run at the repo root):
+#   per_project: [go.mod]        one run per directory containing it, with cwd there
+#   per_file: ["req*.txt"]       one run per matching file
+#   files: ["*.c"]               one run with every matching file as {files}
+#   dirs: [target/classes]       one run with every existing directory as {files}
+# When nothing matches, the scanner is reported as `not_applicable`, not as an error.
+#
+#   not_applicable_if: "text"    stderr text meaning "this input can't be audited"
 
 Python:
   - name: bandit
-    # -x: bandit walks the tree top-down; without exclusions it descends into
-    # .venv/site-packages (millions of files) and any vendored / generated assets
-    # in repos that ship a local venv. Default excludes are git/hg/tox/eggs only,
-    # so we add the environment, build, cache, and dependency dirs here. Users
-    # can override with a project-level .bandit / bandit.yaml.
     binary: bandit
-    command: 'bandit -r {root} -f json -o {out} -x ".venv,venv,env,.env,virtualenv,node_modules,bower_components,.tox,.eggs,build,dist,.build,site-packages,.git,__pycache__,.mypy_cache,.pytest_cache,.ruff_cache,.cache,.next,.nuxt,target,vendor,third_party" || true'
-    output: json
+    command: [bandit, -q, -r, ".", -f, json, -x, "{bandit_excludes}"]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
     timeout: 300
-    install:
-      method: pip
-      package: bandit
-  - name: safety
-    binary: safety
-    command: 'safety check --json --output {out} || true'
-    output: json
-    install:
-      method: pip
-      package: safety
+    install: {method: pip, package: bandit}
   - name: pip-audit
+    # --no-deps --disable-pip: never build or execute packages from the scanned repo.
     binary: pip-audit
-    command: 'pip-audit --format json --output {out} || true'
-    output: json
-    install:
-      method: pip
-      package: pip-audit
+    per_file: ["requirements*.txt"]
+    command: [pip-audit, -r, "{file}", --no-deps, --disable-pip, --format, json, --progress-spinner, "off"]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
+    not_applicable_if: "is not pinned to an exact version"
+    install: {method: pip, package: pip-audit}
 
-JavaScript:
-  # If the target repo has its own eslint config (.eslintrc.*,
-  # eslint.config.{js,mjs,cjs}, or an `eslintConfig` block in package.json),
-  # eslint v8 picks it up automatically — no flag needed. If it has none, the
-  # `--resolve-plugins-relative-to` + bundled-config dance below falls back to
-  # the JSON config that ships with yobitsugi (data/eslint-security.eslintrc.json),
-  # which loads eslint-plugin-security with its recommended-legacy rule set.
-  # That guarantees a scan produces *something* even on a vanilla JS repo —
-  # the previous behaviour was to silently report "no findings" when the
-  # repo had no eslint config of its own.
+JavaScript: &javascript
+  # Always uses yobitsugi's own flat config (security rules only). Loading the
+  # repo's config would execute code from the repo being audited, and would
+  # report style violations as vulnerabilities.
   - name: eslint
     binary: eslint
-    command: |
-      sh -c '
-        if ls -1 {root}/.eslintrc.* {root}/eslint.config.* 2>/dev/null | head -1 | grep -q . \
-           || grep -l "\"eslintConfig\"" {root}/package.json 2>/dev/null | head -1 | grep -q .; then
-          eslint --ext .js,.jsx,.mjs,.cjs --format json -o {out} {root} || true
-        else
-          eslint \
-            --no-eslintrc \
-            --config "$YOBITSUGI_ESLINT_FALLBACK_CONFIG" \
-            --resolve-plugins-relative-to "$YOBITSUGI_NODE_MODULES_ROOT" \
-            --ext .js,.jsx,.mjs,.cjs --format json -o {out} {root} || true
-        fi
-      '
-    output: json
+    files: ["*.js", "*.mjs", "*.cjs", "*.jsx", "*.ts", "*.tsx", "*.mts", "*.cts"]
+    command: [eslint, --no-config-lookup, --config, "{eslint_config}", --no-warn-ignored, --format, json, "{files}"]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
     install:
       method: npm
       package: eslint
-      hint: "auto-installed via npm in --ephemeral-tools when npm is on PATH; else: npm install -g eslint eslint-plugin-security"
+      hint: "auto-installed by --ephemeral-tools when npm is available; else: yobitsugi bootstrap eslint"
   - name: npm-audit
     binary: npm
-    command: 'cd {root} && npm audit --json > {out} || true'
-    output: inline_stdout
+    per_project: [package-lock.json, npm-shrinkwrap.json]
+    command: [npm, audit, --json]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
     install:
       method: system
-      hint: "ships with Node.js — install Node from https://nodejs.org/"
+      hint: "ships with Node.js — https://nodejs.org/"
 
-TypeScript:
-  - name: eslint
-    binary: eslint
-    command: |
-      sh -c '
-        if ls -1 {root}/.eslintrc.* {root}/eslint.config.* 2>/dev/null | head -1 | grep -q . \
-           || grep -l "\"eslintConfig\"" {root}/package.json 2>/dev/null | head -1 | grep -q .; then
-          eslint --ext .ts,.tsx --format json -o {out} {root} || true
-        else
-          eslint \
-            --no-eslintrc \
-            --config "$YOBITSUGI_ESLINT_FALLBACK_CONFIG" \
-            --resolve-plugins-relative-to "$YOBITSUGI_NODE_MODULES_ROOT" \
-            --ext .ts,.tsx --format json -o {out} {root} || true
-        fi
-      '
-    output: json
-    install:
-      method: npm
-      package: eslint
-      hint: "auto-installed via npm in --ephemeral-tools when npm is on PATH; else: npm install -g eslint eslint-plugin-security @typescript-eslint/parser"
+TypeScript: *javascript
 
 Java:
   - name: spotbugs
+    # Analyses bytecode, so the project has to be compiled first.
     binary: spotbugs
-    command: 'spotbugs -textui -xml:withMessages -output {out} {root} || true'
-    output: xml
+    dirs: [target/classes, build/classes]
+    command: [spotbugs, -textui, "-xml:withMessages", -output, "{out}", "{files}"]
+    output: file
+    format: xml
     install:
       method: manual
       hint: "download from https://spotbugs.github.io/ and add to PATH"
@@ -120,16 +93,22 @@ Java:
 Go:
   - name: gosec
     binary: gosec
-    command: 'gosec -fmt json -out {out} ./... || true'
-    output: json
+    per_project: [go.mod]
+    command: [gosec, -quiet, -fmt, json, "./..."]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
+    empty_ok: true            # -quiet prints nothing at all when there are no issues
     install:
       method: go
       package: github.com/securego/gosec/v2/cmd/gosec@latest
       hint: "go install github.com/securego/gosec/v2/cmd/gosec@latest"
   - name: govulncheck
     binary: govulncheck
-    command: 'govulncheck -json ./... > {out} || true'
-    output: inline_stdout
+    per_project: [go.mod]
+    command: [govulncheck, -json, "./..."]
+    output: stdout
+    format: json
     install:
       method: go
       package: golang.org/x/vuln/cmd/govulncheck@latest
@@ -138,92 +117,163 @@ Go:
 Ruby:
   - name: brakeman
     binary: brakeman
-    command: 'brakeman -q --format json -o {out} {root} || true'
-    output: json
-    install:
-      method: gem
-      package: brakeman
-      hint: "gem install brakeman"
+    per_project: [config/application.rb]
+    command: [brakeman, -q, --no-pager, --format, json, .]
+    output: stdout
+    format: json
+    ok_codes: [0, 3]
+    install: {method: gem, package: brakeman, hint: "gem install brakeman"}
   - name: bundler-audit
     binary: bundler-audit
-    command: 'bundler-audit check --format json --output {out} || true'
-    output: json
-    install:
-      method: gem
-      package: bundler-audit
-      hint: "gem install bundler-audit"
+    per_project: [Gemfile.lock]
+    command: [bundler-audit, check, --update, --quiet, --format, json]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
+    install: {method: gem, package: bundler-audit, hint: "gem install bundler-audit"}
 
 PHP:
   - name: phpstan
+    # Correctness-focused, not a security scanner; findings are reported as LOW.
+    # Opt-in because phpstan loads the repo's own config and bootstrap files.
     binary: phpstan
-    command: 'phpstan analyse --error-format=json --no-progress > {out} || true'
-    output: inline_stdout
-    install:
-      method: manual
-      hint: "composer global require phpstan/phpstan"
+    optional: true
+    per_project: [composer.json]
+    command: [phpstan, analyse, --error-format=json, --no-progress, --no-interaction, .]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
+    install: {method: manual, hint: "composer global require phpstan/phpstan"}
 
-C:
+C: &c_family
   - name: flawfinder
     binary: flawfinder
-    command: 'flawfinder --minlevel=2 --columns --dataonly --singleline {root} > {out} || true'
-    output: inline_stdout
-    install:
-      method: pip
-      package: flawfinder
-
-"C++":
-  - name: flawfinder
-    binary: flawfinder
-    command: 'flawfinder --minlevel=2 --columns --dataonly --singleline {root} > {out} || true'
-    output: inline_stdout
-    install:
-      method: pip
-      package: flawfinder
+    files: ["*.c", "*.h", "*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hh"]
+    command: [flawfinder, --minlevel=2, --columns, --dataonly, --singleline, "{files}"]
+    output: stdout
+    format: txt
+    empty_ok: true
+    install: {method: pip, package: flawfinder}
   - name: cppcheck
     binary: cppcheck
-    command: 'cppcheck --enable=warning,style,performance --xml --xml-version=2 {root} 2> {out} || true'
-    output: inline_stdout
+    files: ["*.c", "*.cc", "*.cpp", "*.cxx"]
+    command: [cppcheck, "--enable=warning,portability", --inline-suppr, --quiet, --xml, --xml-version=2, "{files}"]
+    output: stderr
+    format: xml
     install:
       method: system
       hint: "macOS: brew install cppcheck  |  Debian/Ubuntu: apt install cppcheck"
 
+"C++": *c_family
+
 Rust:
   - name: cargo-audit
-    binary: cargo
-    command: 'cargo audit --json > {out} || true'
-    output: inline_stdout
-    install:
-      method: cargo
-      package: cargo-audit
-      hint: "cargo install cargo-audit"
+    binary: cargo-audit
+    per_project: [Cargo.lock]
+    command: [cargo-audit, audit, --json]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
+    install: {method: cargo, package: cargo-audit, hint: "cargo install cargo-audit --locked"}
 
 Shell:
   - name: shellcheck
     binary: shellcheck
-    command: 'find {root} -name "*.sh" -print0 | xargs -0 -r shellcheck -f json1 > {out} || true'
-    output: inline_stdout
+    files: ["*.sh", "*.bash"]
+    command: [shellcheck, --norc, -f, json1, "{files}"]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
+    install: {method: pip, package: shellcheck-py}
+
+Docker:
+  - name: hadolint
+    binary: hadolint
+    files: ["Dockerfile", "Dockerfile.*", "*.dockerfile", "Containerfile", "Containerfile.*"]
+    command: [hadolint, --no-fail, --format, json, "{files}"]
+    output: stdout
+    format: json
     install:
-      method: system
-      hint: "macOS: brew install shellcheck  |  Debian/Ubuntu: apt install shellcheck"
+      method: binary
+      hint: "auto-downloaded by --ephemeral-tools; else: yobitsugi bootstrap hadolint"
+
+"GitHub Actions":
+  - name: zizmor
+    binary: zizmor
+    files: [".github/workflows/*.yml", ".github/workflows/*.yaml", "action.yml", "action.yaml"]
+    command: [zizmor, --offline, --no-config, --format, json, "{files}"]
+    output: stdout
+    format: json
+    ok_codes: [0, 10, 11, 12, 13, 14]
+    install: {method: pip, package: zizmor}
+
+Terraform: &iac
+  - name: checkov
+    # Heavy dependency tree, so opt-in: `yobitsugi scan . --with checkov`.
+    binary: checkov
+    optional: true
+    command: [checkov, --directory, ".", --output, json, --compact, --quiet]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
+    timeout: 900
+    install: {method: manual, hint: "pipx install checkov  (or: uv tool install checkov)"}
+
+Kubernetes: *iac
 
 _cross_language:
   - name: semgrep
-    # semgrep also walks the tree; same exclusions as bandit, expressed as
-    # repeated --exclude flags. Each --exclude is a directory or glob.
+    # Covers Python, JS/TS, Go, Java, Kotlin, Scala, Swift, C#, Ruby, PHP, C/C++,
+    # Rust, Terraform, Dockerfile, Kubernetes. Rule packs come from semgrep.dev;
+    # set YOBITSUGI_SEMGREP_CONFIG to use local rules instead (offline / private).
     binary: semgrep
-    command: 'semgrep --config=auto --json -o {out} --exclude=.venv --exclude=venv --exclude=env --exclude=.env --exclude=virtualenv --exclude=node_modules --exclude=bower_components --exclude=.tox --exclude=.eggs --exclude=build --exclude=dist --exclude=site-packages --exclude=.git --exclude=__pycache__ --exclude=.mypy_cache --exclude=.pytest_cache --exclude=.ruff_cache --exclude=.cache --exclude=.next --exclude=.nuxt --exclude=target --exclude=vendor --exclude=third_party {root} || true'
-    output: json
+    command: [semgrep, scan, --metrics=off, --disable-version-check, --json, "{semgrep_configs}", "{semgrep_excludes}", "."]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
     timeout: 1200
+    install: {method: pip, package: semgrep}
+  - name: osv-scanner
+    # Known-vulnerable dependencies for every lockfile format below, via osv.dev.
+    binary: osv-scanner
+    files:
+      - "requirements*.txt"
+      - Pipfile.lock
+      - poetry.lock
+      - pdm.lock
+      - uv.lock
+      - pylock.toml
+      - package-lock.json
+      - npm-shrinkwrap.json
+      - yarn.lock
+      - pnpm-lock.yaml
+      - bun.lock
+      - go.mod
+      - Cargo.lock
+      - Gemfile.lock
+      - composer.lock
+      - pom.xml
+      - gradle.lockfile
+      - buildscript-gradle.lockfile
+      - packages.lock.json
+      - pubspec.lock
+      - mix.lock
+      - conan.lock
+    command: [osv-scanner, scan, source, --format, json, "{osv_lockfiles}"]
+    output: stdout
+    format: json
+    ok_codes: [0, 1]
     install:
-      method: pip
-      package: semgrep
+      method: binary
+      hint: "auto-downloaded by --ephemeral-tools; else: yobitsugi bootstrap osv-scanner"
   - name: trufflehog
-    # trufflehog is a Go binary and respects .gitignore by default, so .venv /
-    # node_modules don't usually hurt. If a project doesn't have a .gitignore,
-    # the user can pass their own exclude file via TRUFFLEHOG_EXCLUDE_FILE.
+    # Verification is off by default: it sends each candidate secret to its
+    # provider. Enable with `yobitsugi scan --verify-secrets`.
     binary: trufflehog
-    command: 'trufflehog filesystem --json --no-update {root} > {out} || true'
-    output: inline_stdout
+    command: [trufflehog, filesystem, --json, --no-update, "{trufflehog_verify}", --exclude-paths, "{exclude_file}", "."]
+    output: stdout
+    format: json
+    empty_ok: true
     install:
-      method: manual
-      hint: "macOS: brew install trufflehog  |  Linux: see https://github.com/trufflesecurity/trufflehog"
+      method: binary
+      hint: "auto-downloaded by --ephemeral-tools; else: yobitsugi bootstrap trufflehog"

@@ -1,0 +1,62 @@
+{
+ "dependencies": [
+  {
+   "name": "requests",
+   "version": "2.19.0",
+   "vulns": [
+    {
+     "id": "PYSEC-2018-28",
+     "fix_versions": [
+      "2.20.0"
+     ],
+     "aliases": [
+      "GHSA-x84v-xcm2-53pg",
+      "CVE-2018-18074"
+     ],
+     "description": "The Requests package before 2.20.0 for Python sends an HTTP Authorization header to an http URI upon receiving a same-hostname https-to-http redirect, which makes it easier for remote attackers to discover credentials by sniffing the network."
+    },
+    {
+     "id": "PYSEC-2018-28",
+     "fix_versions": [
+      "2.20.0"
+     ],
+     "aliases": [
+      "GHSA-x84v-xcm2-53pg",
+      "CVE-2018-18074"
+     ],
+     "description": "The Requests package through 2.19.1 before 2018-09-14 for Python sends an HTTP Authorization header to an http URI upon receiving a same-hostname https-to-http redirect, which makes it easier for remote attackers to discover credentials by sniffing the network."
+    }
+   ]
+  },
+  {
+   "name": "jinja2",
+   "version": "2.10",
+   "vulns": [
+    {
+     "id": "PYSEC-2021-66",
+     "fix_versions": [
+      "2.11.3"
+     ],
+     "aliases": [
+      "SNYK-PYTHON-JINJA2-1012994",
+      "GHSA-g3rq-g295-4j3m",
+      "CVE-2020-28493"
+     ],
+     "description": "This affects the package jinja2 from 0.0.0 and before 2.11.3. The ReDoS vulnerability is mainly due to the `_punctuation_re regex` operator and its use of multiple wildcards. The last wildcard is the most exploitable as it searches for trailing punctuation. This issue can be mitigated by Markdown to format user content instead of the urlize filter, or by implementing request timeouts and limiting process memory."
+    },
+    {
+     "id": "PYSEC-2019-217",
+     "fix_versions": [
+      "2.10.1"
+     ],
+     "aliases": [
+      "CVE-2019-10906",
+      "GHSA-462w-v97r-4m45"
+     ],
+     "description": "In Pallets Jinja before 2.10.1, str.format_map allows a sandbox escape."
+    }
+   ]
+  }
+ ],
+ "fixes": []
+}
