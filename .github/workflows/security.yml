@@ -66,7 +66,7 @@ jobs:
           persist-credentials: false
       - uses: ./
         with:
-          fail-on: critical
+          fail-on: high
           strict: true
           # Pull requests from forks and Dependabot get a read-only token.
           upload-sarif: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}

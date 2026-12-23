@@ -16,11 +16,12 @@ import hashlib
 import json
 import re
 import sys
-import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
+
+from defusedxml.ElementTree import fromstring
 
 from yobitsugi.core.scan import REDACTED, scrub
 
@@ -704,7 +705,7 @@ def _parse_flawfinder(raw: str, root: Path) -> list[dict]:
 
 def _parse_cppcheck(raw: str, root: Path) -> list[dict]:
     out: list[dict] = []
-    for err in ET.fromstring(raw).iter("error"):  # noqa: S314 - our own scanner's output
+    for err in fromstring(raw).iter("error"):
         loc = err.find("location")
         if loc is None:
             continue  # informational notes such as missingInclude
@@ -868,7 +869,7 @@ def _parse_checkov(raw: str, root: Path) -> list[dict]:
 
 def _parse_spotbugs(raw: str, root: Path) -> list[dict]:
     out: list[dict] = []
-    for bug in ET.fromstring(raw).iter("BugInstance"):  # noqa: S314 - our own scanner's output
+    for bug in fromstring(raw).iter("BugInstance"):
         sl = bug.find("SourceLine")
         is_security = bug.get("category") in ("SECURITY", "MALICIOUS_CODE")
         out.append(

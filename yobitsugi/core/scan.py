@@ -25,7 +25,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +51,8 @@ SCANNERS_YAML = PKG_ROOT / "data" / "scanners.yaml"
 ESLINT_CONFIG = PKG_ROOT / "data" / "eslint.config.mjs"
 
 SEMGREP_PACKS = ("p/default", "p/security-audit")
+# File types whose rules are missing from the packs above.
+SEMGREP_LANGUAGE_PACKS = {frozenset({".scala", ".sc"}): "p/scala"}
 
 # Statuses that mean "we know what this scanner thinks of the repo".
 COMPLETED = frozenset({"ok", "clean", "not_applicable"})
@@ -132,9 +134,15 @@ def plan_runs(scanner: dict, ctx: Context) -> list[Run]:
     return [Run(cwd=ctx.root)]
 
 
-def _semgrep_configs() -> list[str]:
+def _semgrep_configs(files: Iterable[Path]) -> list[str]:
     override = os.environ.get("YOBITSUGI_SEMGREP_CONFIG", "")
-    packs: Sequence[str] = [c.strip() for c in override.split(",") if c.strip()] or SEMGREP_PACKS
+    packs = [c.strip() for c in override.split(",") if c.strip()]
+    if not packs:
+        suffixes = {f.suffix for f in files}
+        packs = [
+            *SEMGREP_PACKS,
+            *(p for exts, p in SEMGREP_LANGUAGE_PACKS.items() if suffixes & exts),
+        ]
     return [arg for pack in packs for arg in ("--config", pack)]
 
 
@@ -157,7 +165,7 @@ def build_command(scanner: dict, run: Run, ctx: Context, out_file: Path) -> list
     lists: dict[str, list[str]] = {
         "{files}": [str(f) for f in run.files],
         "{osv_lockfiles}": _osv_lockfiles(run.files),
-        "{semgrep_configs}": _semgrep_configs(),
+        "{semgrep_configs}": _semgrep_configs(ctx.files),
         # `.env` is skipped as a directory, but a `.env` *file* must be scanned.
         "{semgrep_excludes}": [f"--exclude={d}" for d in sorted(SKIP_DIRS - {".env"})],
         "{trufflehog_verify}": [] if ctx.verify_secrets else ["--no-verification"],

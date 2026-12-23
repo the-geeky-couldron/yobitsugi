@@ -146,7 +146,12 @@ class TestBuildCommand:
 
     def test_semgrep_config_override(self, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("YOBITSUGI_SEMGREP_CONFIG", "a.yml, b.yml")
-        assert scan._semgrep_configs() == ["--config", "a.yml", "--config", "b.yml"]
+        assert scan._semgrep_configs([]) == ["--config", "a.yml", "--config", "b.yml"]
+
+    def test_semgrep_adds_rules_for_scala(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("YOBITSUGI_SEMGREP_CONFIG", raising=False)
+        assert "p/scala" not in scan._semgrep_configs([Path("a.py")])
+        assert "p/scala" in scan._semgrep_configs([Path("a.py"), Path("b.scala")])
 
     def test_semgrep_scans_dotenv_files(self, repo: Path) -> None:
         cmd = scan.build_command(

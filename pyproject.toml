@@ -25,6 +25,7 @@ classifiers = [
 ]
 # Everything here must be free of known vulnerabilities; CI audits it.
 dependencies = [
+    "defusedxml>=0.7.1",
     "pyyaml>=6.0.2",
     "rich>=13.7",
     # Lightweight scanners, bundled so that a plain install can already scan.
@@ -47,6 +48,7 @@ dev = [
     "pytest-cov>=6",
     "ruff>=0.14",
     "types-PyYAML>=6.0.12",
+    "types-defusedxml>=0.7",
 ]
 
 [project.scripts]

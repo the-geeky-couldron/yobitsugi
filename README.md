@@ -101,6 +101,8 @@ Formats: `markdown`, `html` (one self-contained file), `json`, and `sarif` (for 
 \* Needs its own runtime, so install it yourself; `yobitsugi list-scanners` shows how. Everything else is installed for you by `--ephemeral-tools` (npm audit and eslint need Node.js).
 † Opt-in: add `--with checkov`.
 
+Coverage isn't equal: semgrep's free rules are extensive for Python, JavaScript, TypeScript, Java, Go, Ruby and Terraform, but there are only a handful for Swift, Rust and Dockerfile. A clean result there says less.
+
 Trufflehog, osv-scanner and hadolint are downloaded as pinned versions and checked against SHA-256 hashes stored in yobitsugi.
 
 To keep the scanners between runs instead of downloading them each time:
