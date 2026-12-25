@@ -49,10 +49,18 @@ FILES_PER_RUN = 200
 PKG_ROOT = Path(__file__).resolve().parent.parent
 SCANNERS_YAML = PKG_ROOT / "data" / "scanners.yaml"
 ESLINT_CONFIG = PKG_ROOT / "data" / "eslint.config.mjs"
+PS_SCRIPT = PKG_ROOT / "data" / "psscriptanalyzer.ps1"
 
 SEMGREP_PACKS = ("p/default", "p/security-audit")
 # File types whose rules are missing from the packs above.
-SEMGREP_LANGUAGE_PACKS = {frozenset({".scala", ".sc"}): "p/scala"}
+SEMGREP_LANGUAGE_PACKS = {
+    frozenset({".scala", ".sc"}): "p/scala",
+    frozenset({".sol"}): "p/smart-contracts",
+    frozenset({".swift", ".kt", ".kts"}): "p/mobsfscan",
+    frozenset({".rs"}): "p/rust",
+    frozenset({".cs"}): "p/csharp",
+    frozenset({".php", ".phtml"}): "p/php",
+}
 
 # Statuses that mean "we know what this scanner thinks of the repo".
 COMPLETED = frozenset({"ok", "clean", "not_applicable"})
@@ -159,6 +167,14 @@ def _osv_lockfiles(files: Iterable[Path]) -> list[str]:
     return args
 
 
+def _is_umbrella(project: Path) -> bool:
+    """Is this Elixir project only a container for the apps in apps/?"""
+    try:
+        return "apps_path:" in (project / "mix.exs").read_text("utf-8", errors="replace")
+    except OSError:
+        return False
+
+
 def build_command(scanner: dict, run: Run, ctx: Context, out_file: Path) -> list[str]:
     """Expand the placeholders of a registry command into an argument list."""
     exclude_file = ctx.raw_dir.parent / "exclude-paths.txt"
@@ -168,6 +184,8 @@ def build_command(scanner: dict, run: Run, ctx: Context, out_file: Path) -> list
         "{semgrep_configs}": _semgrep_configs(ctx.files),
         # `.env` is skipped as a directory, but a `.env` *file* must be scanned.
         "{semgrep_excludes}": [f"--exclude={d}" for d in sorted(SKIP_DIRS - {".env"})],
+        # Sobelow rejects an umbrella without this flag, and a single app with it.
+        "{sobelow_workspace}": ["--workspace"] if _is_umbrella(run.cwd) else [],
         "{trufflehog_verify}": [] if ctx.verify_secrets else ["--no-verification"],
     }
     scalars = {
@@ -176,6 +194,7 @@ def build_command(scanner: dict, run: Run, ctx: Context, out_file: Path) -> list
         "{file}": str(run.files[0]) if run.files else "",
         "{exclude_file}": str(exclude_file),
         "{eslint_config}": str(ESLINT_CONFIG),
+        "{ps_script}": str(PS_SCRIPT),
         "{bandit_excludes}": ",".join(f"./{d}/*,./*/{d}/*" for d in sorted(SKIP_DIRS)),
     }
     cmd: list[str] = []
@@ -290,6 +309,8 @@ def _run_process(scanner: dict, run: Run, ctx: Context, out_file: Path) -> dict:
     result["exit_code"] = proc.returncode
     result["stderr_tail"] = stderr[-2000:] if output != "stderr" else ""
 
+    if (marker := scanner.get("missing_if")) and marker in stderr:
+        return result | {"status": "skipped_missing_tool"}
     marker = scanner.get("not_applicable_if")
     if marker and marker in stderr:
         reason = next((ln for ln in stderr.splitlines() if marker in ln), marker)
@@ -324,6 +345,8 @@ def run_one(scanner: dict, ctx: Context) -> dict:
         results.append(_run_process(scanner, run, ctx, ctx.raw_dir / f"{name}{suffix}.{ext}"))
 
     statuses = [r["status"] for r in results]
+    if "skipped_missing_tool" in statuses:
+        return _missing_report(scanner)
     # One failed run makes the scanner as a whole incomplete.
     status = next((s for s in ("error", "timeout", "ok") if s in statuses), "not_applicable")
     report: dict = {"name": name, "status": status, "runs": results}

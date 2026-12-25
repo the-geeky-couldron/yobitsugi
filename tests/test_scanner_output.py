@@ -376,3 +376,59 @@ def test_parser_failure_marks_scanner_as_error(tmp_path: Path) -> None:
     assert parse.main(["--workspace", str(tmp_path)]) == 0
     entry = json.loads((tmp_path / "scan_report.json").read_text())["scanners"][0]
     assert entry["status"] == "error" and "could not parse" in entry["error"]
+
+
+def test_sobelow() -> None:
+    by_rule = {f["rule_id"]: f for f in parsed("sobelow")}
+    f = by_rule["SQL.Query"]
+    assert (f["type"], f["severity"], f["line"]) == ("SQL_INJECTION", "HIGH", 5)
+    assert f["file"] == "lib/app_web/controllers/page_controller.ex"
+    assert by_rule["Config.HTTPS"]["line"] is None  # sobelow says 0: the whole file
+    assert by_rule["Config.Secrets"]["type"] == "HARDCODED_SECRET"
+    assert by_rule["Config.CSRF"]["type"] == "CSRF"
+
+
+def test_psscriptanalyzer() -> None:
+    by_rule = {f["rule_id"]: f for f in parsed("psscriptanalyzer")}
+    f = by_rule["PSAvoidUsingInvokeExpression"]
+    assert (f["type"], f["severity"], f["line"]) == ("CODE_INJECTION", "MEDIUM", 2)
+    f = by_rule["PSAvoidUsingConvertToSecureStringWithPlainText"]
+    assert (f["type"], f["severity"]) == ("HARDCODED_SECRET", "HIGH")
+
+
+def semgrep_ids(*results: tuple[str, dict]) -> list[str]:
+    raw = [
+        {
+            "check_id": rule,
+            "path": "a.kt",
+            "start": {"line": 1},
+            "extra": {"message": "MD5", "severity": "WARNING", "metadata": meta},
+        }
+        for rule, meta in results
+    ]
+    found = PARSERS["semgrep"](json.dumps({"results": raw}), Path("/repo"))
+    return [f["rule_id"] for f in found]
+
+
+NOT_SECURITY = [
+    ("solidity.performance.use-nested-if.use-nested-if", {"category": "performance"}),
+    ("mobsf.mobsfscan.best_practices.kotlin.tls_pinning.android_ssl_pinning", {}),
+    ("mobsf.mobsfscan.swift.logging.ios_log", {}),
+    ("rust.lang.security.args.args", {"category": "security"}),
+]
+
+
+def test_semgrep_drops_rules_that_are_not_about_security(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("YOBITSUGI_SEMGREP_CONFIG", raising=False)
+    kept = ("rust.lang.security.unsafe-usage.unsafe-usage", {"category": "security"})
+    assert semgrep_ids(*NOT_SECURITY, kept) == [kept[0]]
+    # Rules that the user picked are all reported.
+    monkeypatch.setenv("YOBITSUGI_SEMGREP_CONFIG", "mine.yml")
+    assert len(semgrep_ids(*NOT_SECURITY)) == len(NOT_SECURITY)
+
+
+def test_semgrep_reports_one_problem_once() -> None:
+    mobsf = ("mobsf.mobsfscan.kotlin.crypto.android_kotlin_md5", {})
+    own = ("kotlin.lang.security.use-of-md5.use-of-md5", {})
+    assert semgrep_ids(mobsf, own) == [own[0]]
+    assert semgrep_ids(mobsf) == [mobsf[0]]

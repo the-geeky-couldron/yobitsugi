@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Languages:** Solidity, OCaml and Clojure (semgrep), PowerShell (PSScriptAnalyzer), and the dependencies of Haskell and R projects (osv-scanner).
+- **Elixir code** is now scanned with sobelow; before, only its dependencies were.
+- **Configuration formats:** CloudFormation, Bicep, Ansible and GitLab CI, with the opt-in checkov.
+- More semgrep rules for Swift, Kotlin, Rust, C# and PHP. For Swift that is about 20 instead of 2.
+- Lockfiles: `cabal.project.freeze`, `stack.yaml.lock`, `renv.lock`, `gems.locked`, `packages.config` and `*.deps.json`.
+
+### Changed
+- semgrep rules about style, performance or correctness are no longer reported as findings. Rules set with `YOBITSUGI_SEMGREP_CONFIG` are all reported, as before.
+- Downloaded dependencies of Elixir (`deps/`), Haskell and R (`renv/`) projects are not scanned as if they were the project's own code.
+
 ## 1.1.0 — 2026-12-23
 
 The first release on PyPI since 0.1.8, so upgrading also brings in everything

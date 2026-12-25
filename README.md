@@ -86,22 +86,25 @@ Formats: `markdown`, `html` (one self-contained file), `json`, and `sarif` (for 
 | Go | gosec\*, semgrep | govulncheck\*, osv-scanner |
 | Java | spotbugs\*, semgrep | osv-scanner |
 | Kotlin, C# | semgrep | osv-scanner (lockfiles) |
-| Scala, Swift | semgrep | – |
+| Scala, Swift, Solidity, OCaml, Clojure | semgrep | – |
 | Ruby | brakeman\*, semgrep | bundler-audit\*, osv-scanner |
 | PHP | semgrep, phpstan\*† | osv-scanner |
 | C, C++ | flawfinder, cppcheck\*, semgrep | osv-scanner (Conan) |
 | Rust | semgrep | cargo-audit\*, osv-scanner |
-| Dart, Elixir | – | osv-scanner |
+| Elixir | sobelow\* | osv-scanner |
+| Dart, Haskell, R | – | osv-scanner |
 | Shell | shellcheck, semgrep | – |
+| PowerShell | PSScriptAnalyzer\* (security rules) | – |
 | Dockerfile | hadolint, semgrep | – |
 | Terraform, Kubernetes | semgrep, checkov\*† | – |
+| CloudFormation, Bicep, Ansible, GitLab CI | checkov\*† | – |
 | GitHub Actions | zizmor, semgrep | – |
 | Every repo | trufflehog (secrets) | |
 
 \* Needs its own runtime, so install it yourself; `yobitsugi list-scanners` shows how. Everything else is installed for you by `--ephemeral-tools` (npm audit and eslint need Node.js).
 † Opt-in: add `--with checkov`.
 
-Coverage isn't equal: semgrep's free rules are extensive for Python, JavaScript, TypeScript, Java, Go, Ruby and Terraform, but there are only a handful for Swift, Rust and Dockerfile. A clean result there says less.
+Coverage isn't equal: semgrep's free rules are extensive for Python, JavaScript, TypeScript, Java, Go, Ruby and Terraform, but there are only a handful for Rust and Dockerfile, three for Clojure and one for OCaml. The Swift rules, and most of the Kotlin ones, are about mobile apps. Sobelow is made for Phoenix; in other Elixir code it mainly finds unsafe evaluation and command execution. For Haskell and R only dependencies are checked, and only if there is a lockfile (`cabal.project.freeze`, `stack.yaml.lock` or `renv.lock`). A clean result there says less.
 
 Trufflehog, osv-scanner and hadolint are downloaded as pinned versions and checked against SHA-256 hashes stored in yobitsugi.
 

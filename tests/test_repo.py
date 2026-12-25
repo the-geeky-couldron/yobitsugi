@@ -36,6 +36,9 @@ def test_registry_languages_can_be_detected() -> None:
         *FILENAMES.values(),
         "GitHub Actions",
         "Kubernetes",
+        "CloudFormation",
+        "Ansible",
+        "GitLab CI",
         "_cross_language",
     }
     assert set(scan.load_registry()) <= detectable
