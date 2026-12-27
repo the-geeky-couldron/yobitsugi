@@ -353,9 +353,11 @@ def test_scanners_installed_by_mix_are_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    name = "sobelow.exe" if os.name == "nt" else "sobelow"
+    name = "sobelow.bat" if os.name == "nt" else "sobelow"
     exe = tmp_path / ".mix" / "escripts" / name
     exe.parent.mkdir(parents=True)
     exe.write_text("")
     exe.chmod(0o755)
-    assert tools.which("sobelow", {"PATH": ""}) == str(exe)
+    found = tools.which("sobelow", {"PATH": ""})
+    # Windows returns the extension in upper case; comparing paths ignores that.
+    assert found and Path(found) == exe
