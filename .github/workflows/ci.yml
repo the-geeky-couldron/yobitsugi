@@ -89,7 +89,7 @@ jobs:
       - run: pytest -m integration -v
         env:
           # Fail, rather than skip, if any of these is missing.
-          YOBITSUGI_REQUIRE_SCANNERS: bandit,semgrep,pip-audit,osv-scanner,npm-audit,flawfinder,shellcheck,hadolint,eslint,zizmor,gosec,trufflehog
+          YOBITSUGI_REQUIRE_SCANNERS: bandit,semgrep,pip-audit,osv-scanner,npm-audit,flawfinder,shellcheck,hadolint,eslint,zizmor,gosec,trufflehog,psscriptanalyzer
 
   package:
     name: Build and install

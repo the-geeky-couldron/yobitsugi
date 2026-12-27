@@ -127,12 +127,33 @@ class TestModernFormats:
             (".github/workflows/ci.yml", "on: push", {"YAML", "GitHub Actions"}),
             ("k8s/app.yaml", "apiVersion: v1\nkind: Pod\n", {"YAML", "Kubernetes"}),
             ("config.yaml", "a: 1", {"YAML"}),
+            ("V.sol", "", {"Solidity"}),
+            ("a.mli", "", {"OCaml"}),
+            ("a.cljs", "", {"Clojure"}),
+            ("a.hs", "", {"Haskell"}),
+            ("a.R", "", {"R"}),
+            ("renv.lock", "", {"R"}),
+            ("a.psm1", "", {"PowerShell"}),
+            ("main.bicep", "", {"Bicep"}),
+            (".gitlab-ci.yml", "a: {}", {"YAML", "GitLab CI"}),
+            ("s.yaml", "AWSTemplateFormatVersion: x\n", {"YAML", "CloudFormation"}),
+            ("s.yaml", "R:\n  B:\n    Type: AWS::S3::Bucket\n", {"YAML", "CloudFormation"}),
+            ("p.yml", "---\n- hosts: all\n  tasks:\n    - ping:\n", {"YAML", "Ansible"}),
+            ("p.yml", "- name: x\n  hosts: all\n  roles: [a]\n", {"YAML", "Ansible"}),
+            ("hosts.yml", "hosts: [a, b]\n", {"YAML"}),
         ],
     )
     def test_detected(self, tmp_path: Path, path: str, content: str, expected: set[str]) -> None:
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(content)
         assert set(detect.detect(tmp_path)[0]) == expected
+
+    def test_downloaded_dependencies_are_skipped(self, tmp_path: Path) -> None:
+        for name in ("ex/mix.exs", "ex/deps/a/mix.exs", "ex/_build/b.ex", "c/deps/a.c"):
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text("")
+        # `deps` is an ordinary directory name outside an Elixir project.
+        assert detect.detect(tmp_path)[0] == {"Elixir": 1, "C": 1}
 
     def test_workspace_inside_repo_is_skipped(self, tmp_path: Path) -> None:
         (tmp_path / "ws").mkdir()

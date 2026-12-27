@@ -14,7 +14,7 @@
 #       optional: true             # only runs when named with --with / --only
 #       install: {method: pip|npm|go|gem|cargo|system|binary|manual, package: x, hint: "..."}
 #
-# Placeholders: {root} {out} {file} {files} {exclude_file} {eslint_config}
+# Placeholders: {root} {out} {file} {files} {exclude_file} {eslint_config} {ps_script}
 #   {files}                expands to one argument per matching file
 #   {semgrep_configs}      expands to one --config argument per rule pack
 #   {semgrep_excludes}     expands to one --exclude argument per skipped directory
@@ -28,6 +28,7 @@
 #   dirs: [target/classes]       one run with every existing directory as {files}
 # When nothing matches, the scanner is reported as `not_applicable`, not as an error.
 #
+#   missing_if: "text"           stderr text meaning "a part of this tool is not installed"
 #   not_applicable_if: "text"    stderr text meaning "this input can't be audited"
 
 Python:
@@ -207,12 +208,35 @@ Docker:
     ok_codes: [0, 10, 11, 12, 13, 14]
     install: {method: pip, package: zizmor}
 
+PowerShell:
+  - name: psscriptanalyzer
+    # Security rules only; see psscriptanalyzer.ps1.
+    binary: pwsh
+    files: ["*.ps1", "*.psm1", "*.psd1"]
+    command: [pwsh, -NoProfile, -NonInteractive, -ExecutionPolicy, Bypass, -File, "{ps_script}", "{files}"]
+    output: stdout
+    format: json
+    missing_if: "PSScriptAnalyzer module is not installed"
+    install:
+      method: manual
+      hint: "install PowerShell 7 (https://aka.ms/powershell), then: pwsh -c 'Install-Module PSScriptAnalyzer -Scope CurrentUser'"
+
+Elixir:
+  - name: sobelow
+    # Made for Phoenix; also finds code and command execution in plain Elixir.
+    binary: sobelow
+    per_project: [mix.exs]
+    command: [sobelow, --root, ".", "{sobelow_workspace}", --format, json, --private]
+    output: stdout
+    format: json
+    install: {method: manual, hint: "mix escript.install hex sobelow"}
+
 Terraform: &iac
   - name: checkov
     # Heavy dependency tree, so opt-in: `yobitsugi scan . --with checkov`.
     binary: checkov
     optional: true
-    command: [checkov, --directory, ".", --output, json, --compact, --quiet]
+    command: [checkov, --directory, ".", --output, json, --compact, --quiet, --skip-download]
     output: stdout
     format: json
     ok_codes: [0, 1]
@@ -220,11 +244,15 @@ Terraform: &iac
     install: {method: manual, hint: "pipx install checkov  (or: uv tool install checkov)"}
 
 Kubernetes: *iac
+CloudFormation: *iac
+Bicep: *iac
+Ansible: *iac
+"GitLab CI": *iac
 
 _cross_language:
   - name: semgrep
     # Covers Python, JS/TS, Go, Java, Kotlin, Scala, Swift, C#, Ruby, PHP, C/C++,
-    # Rust, Terraform, Dockerfile, Kubernetes. Rule packs come from semgrep.dev;
+    # Rust, Solidity, OCaml, Clojure, Terraform, Dockerfile, Kubernetes. Rule packs come from semgrep.dev;
     # set YOBITSUGI_SEMGREP_CONFIG to use local rules instead (offline / private).
     binary: semgrep
     command: [semgrep, scan, --metrics=off, --disable-version-check, --json, "{semgrep_configs}", "{semgrep_excludes}", "."]
@@ -251,14 +279,20 @@ _cross_language:
       - go.mod
       - Cargo.lock
       - Gemfile.lock
+      - gems.locked
       - composer.lock
       - pom.xml
       - gradle.lockfile
       - buildscript-gradle.lockfile
       - packages.lock.json
+      - packages.config
+      - "*.deps.json"
       - pubspec.lock
       - mix.lock
       - conan.lock
+      - cabal.project.freeze
+      - stack.yaml.lock
+      - renv.lock
     command: [osv-scanner, scan, source, --format, json, "{osv_lockfiles}"]
     output: stdout
     format: json

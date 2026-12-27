@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -297,11 +298,32 @@ def _parse_pip_audit(raw: str, root: Path) -> list[dict]:
     return out
 
 
+# Rules that are on in the packs we use, but say nothing about a vulnerability.
+SEMGREP_NOISE = re.compile(
+    # mobsfscan reports the *absence* of these matches. A match in plain semgrep
+    # means the opposite of its message ("does not use certificate pinning").
+    r"mobsfscan\.best_practices\."
+    r"|mobsfscan\..*_logging$|mobsfscan\..*\.ios_log$"
+    # Any use of std::env::args() and friends.
+    r"|rust\.lang\.security\.(args|args-os|current-exe|temp-dir)\."
+)
+
+
 def _parse_semgrep(raw: str, root: Path) -> list[dict]:
     out = []
-    for r in json.loads(raw).get("results", []):
+    results = json.loads(raw).get("results", [])
+    # Whoever picks their own rules wants to see all of them.
+    own_rules = bool(os.environ.get("YOBITSUGI_SEMGREP_CONFIG", "").strip(" ,"))
+
+    for r in results:
+        rule = r.get("check_id", "")
         extra = r.get("extra") or {}
         meta = extra.get("metadata") or {}
+        # Packs also hold style, performance and correctness rules.
+        if not own_rules and (
+            meta.get("category", "security") != "security" or SEMGREP_NOISE.search(rule)
+        ):
+            continue
         lines = extra.get("lines", "")
         tech = meta.get("technology") or []
         out.append(
@@ -324,7 +346,17 @@ def _parse_semgrep(raw: str, root: Path) -> list[dict]:
                 else None,
             )
         )
-    return out
+    if own_rules:
+        return out
+    # Where both report the same problem on a line, semgrep's own rule is enough.
+    known = {(f["file"], f["line"], f["type"]) for f in out if "mobsfscan" not in f["rule_id"]}
+    return [
+        f
+        for f in out
+        if "mobsfscan" not in f["rule_id"]
+        or f["type"] == "OTHER"
+        or (f["file"], f["line"], f["type"]) not in known
+    ]
 
 
 def _parse_trufflehog(raw: str, root: Path) -> list[dict]:
@@ -802,6 +834,81 @@ def _parse_hadolint(raw: str, root: Path) -> list[dict]:
     return out
 
 
+# "SQL.Query: SQL injection" → the module before the first dot decides the type.
+SOBELOW_TYPES = {
+    "SQL": ("SQL_INJECTION", "CWE-89"),
+    "XSS": ("XSS", "CWE-79"),
+    "CI": ("COMMAND_INJECTION", "CWE-78"),
+    "RCE": ("CODE_INJECTION", "CWE-94"),
+    "Traversal": ("PATH_TRAVERSAL", "CWE-22"),
+    "Misc": ("INSECURE_DESERIALIZATION", "CWE-502"),
+    "Config": ("MISCONFIGURATION", None),
+}
+
+
+def _parse_sobelow(raw: str, root: Path) -> list[dict]:
+    out = []
+    groups = json.loads(raw)["findings"]
+    for confidence, severity in (("high", "HIGH"), ("medium", "MEDIUM"), ("low", "LOW")):
+        for r in groups.get(f"{confidence}_confidence") or []:
+            rule, _, title = r["type"].partition(": ")
+            typ, cwe = SOBELOW_TYPES.get(rule.split(".")[0], ("OTHER", None))
+            if rule.startswith("Config.Secrets"):
+                typ, cwe = "HARDCODED_SECRET", "CWE-798"
+            elif rule.startswith("Config.CSRF"):
+                typ, cwe = "CSRF", "CWE-352"
+            detail = f" (variable: {r['variable']})" if r.get("variable") else ""
+            out.append(
+                finding(
+                    "sobelow",
+                    language="Elixir",
+                    file=r.get("file"),
+                    line=r.get("line") or None,
+                    rule_id=rule,
+                    severity=severity,
+                    confidence=confidence.upper(),
+                    title=title or rule,
+                    description=f"{title or rule}{detail}",
+                    cwe=cwe,
+                    references=["https://github.com/sobelow/sobelow#modules"],
+                    type_override=typ,
+                )
+            )
+    return out
+
+
+PSSA_TYPES = {
+    "PSAvoidUsingInvokeExpression": ("CODE_INJECTION", "CWE-95"),
+    "PSAvoidUsingBrokenHashAlgorithms": ("WEAK_CRYPTO", "CWE-328"),
+    "PSAvoidUsingConvertToSecureStringWithPlainText": ("HARDCODED_SECRET", "CWE-256"),
+    "PSAvoidUsingAllowUnencryptedAuthentication": ("MISCONFIGURATION", "CWE-319"),
+}
+_PSSA_DOCS = "https://learn.microsoft.com/powershell/utility-modules/psscriptanalyzer/rules/"
+
+
+def _parse_psscriptanalyzer(raw: str, root: Path) -> list[dict]:
+    out = []
+    for r in json.loads(raw):
+        rule = r["RuleName"]
+        typ, cwe = PSSA_TYPES.get(rule, ("MISCONFIGURATION", None))
+        out.append(
+            finding(
+                "psscriptanalyzer",
+                language="PowerShell",
+                file=r.get("File"),
+                line=r.get("Line"),
+                rule_id=rule,
+                severity=r.get("Severity", ""),
+                title=_headline(r.get("Message")),
+                description=r.get("Message", ""),
+                cwe=cwe,
+                references=[_PSSA_DOCS + rule.removeprefix("PS").lower()],
+                type_override=typ,
+            )
+        )
+    return out
+
+
 def _parse_zizmor(raw: str, root: Path) -> list[dict]:
     out = []
     for r in json.loads(raw):
@@ -909,6 +1016,8 @@ PARSERS: dict[str, Callable[[str, Path], list[dict]]] = {
     "hadolint": _parse_hadolint,
     "zizmor": _parse_zizmor,
     "checkov": _parse_checkov,
+    "psscriptanalyzer": _parse_psscriptanalyzer,
+    "sobelow": _parse_sobelow,
     "spotbugs": _parse_spotbugs,
 }
 

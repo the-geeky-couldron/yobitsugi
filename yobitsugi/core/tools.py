@@ -504,21 +504,27 @@ def install_missing_pip_scanners(
 def _search_dirs() -> list[Path]:
     """Where scanners may live besides PATH, in order of preference.
 
-    The last entry is the environment yobitsugi itself runs in: pipx and
+    The third entry is the environment yobitsugi itself runs in: pipx and
     `uv tool` expose only the `yobitsugi` command, so its bundled scanners
     (bandit, zizmor, …) are not on the user's PATH.
     """
-    return [node_bin_path(), tools_bin_path(), Path(sys.executable).parent]
+    return [
+        node_bin_path(),
+        tools_bin_path(),
+        Path(sys.executable).parent,
+        # Where `mix escript.install` puts sobelow. It isn't on PATH by default.
+        Path.home() / ".mix" / "escripts",
+    ]
 
 
 def which(binary: str, env: dict[str, str] | None = None) -> str | None:
     """Locate a scanner in the managed dirs, on PATH, or next to our interpreter."""
-    managed_node, managed_bin, own_bin = (str(d) for d in _search_dirs())
+    managed_node, managed_bin, *fallbacks = (str(d) for d in _search_dirs())
     if binary == "eslint":
         # A foreign eslint can't load our config's plugins.
         return shutil.which(binary, path=managed_node) if eslint_ready() else None
     path = os.environ.get("PATH", "") if env is None else env.get("PATH", "")
-    return shutil.which(binary, path=os.pathsep.join([managed_node, managed_bin, path, own_bin]))
+    return shutil.which(binary, path=os.pathsep.join([managed_node, managed_bin, path, *fallbacks]))
 
 
 def scanner_env() -> dict[str, str]:

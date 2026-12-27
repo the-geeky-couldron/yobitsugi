@@ -1,0 +1,57 @@
+{
+  "findings": {
+    "high_confidence": [
+      {
+        "file": "config/prod.exs",
+        "line": 0,
+        "type": "Config.HTTPS: HTTPS Not Enabled"
+      },
+      {
+        "file": "config/prod.exs",
+        "key": "secret_key_base",
+        "line": 2,
+        "type": "Config.Secrets: Hardcoded Secret"
+      },
+      {
+        "file": "lib/app_web/controllers/page_controller.ex",
+        "line": 5,
+        "type": "SQL.Query: SQL injection",
+        "variable": "x"
+      },
+      {
+        "file": "lib/app_web/controllers/page_controller.ex",
+        "line": 6,
+        "type": "Traversal.SendFile: Directory Traversal in `send_file`",
+        "variable": "x"
+      },
+      {
+        "file": "lib/app_web/controllers/page_controller.ex",
+        "line": 7,
+        "type": "DOS.StringToAtom: Unsafe `String.to_atom`",
+        "variable": "x"
+      },
+      {
+        "file": "lib/app_web/controllers/page_controller.ex",
+        "line": 8,
+        "type": "XSS.HTML: XSS in `html`",
+        "variable": "x"
+      },
+      {
+        "file": "lib/app_web/router.ex",
+        "line": 3,
+        "pipeline": "browser",
+        "type": "Config.CSRF: Missing CSRF Protections"
+      },
+      {
+        "file": "lib/app_web/router.ex",
+        "line": 3,
+        "pipeline": "browser",
+        "type": "Config.Headers: Missing Secure Browser Headers"
+      }
+    ],
+    "low_confidence": [],
+    "medium_confidence": []
+  },
+  "sobelow_version": "0.20.0",
+  "total_findings": 8
+}

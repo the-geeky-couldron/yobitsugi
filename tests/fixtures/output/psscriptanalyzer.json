@@ -1,0 +1,30 @@
+[
+  {
+    "RuleName": "PSAvoidUsingBrokenHashAlgorithms",
+    "Severity": "Warning",
+    "File": "/tmp/claude-0/s/135239013561/scratchpad/all new/a [1].ps1",
+    "Line": 4,
+    "Message": "The Algorithm parameter of cmdlet 'Get-FileHash' was used with the broken algorithm 'MD5'."
+  },
+  {
+    "RuleName": "PSAvoidUsingConvertToSecureStringWithPlainText",
+    "Severity": "Error",
+    "File": "/tmp/claude-0/s/135239013561/scratchpad/all new/a [1].ps1",
+    "Line": 3,
+    "Message": "File 'a [1].ps1' uses ConvertTo-SecureString with plaintext. This will expose secure information. Encrypted standard strings should be used instead."
+  },
+  {
+    "RuleName": "PSAvoidUsingInvokeExpression",
+    "Severity": "Warning",
+    "File": "/tmp/claude-0/s/135239013561/scratchpad/all new/a [1].ps1",
+    "Line": 2,
+    "Message": "Invoke-Expression is used. Please remove Invoke-Expression from script and find other options instead."
+  },
+  {
+    "RuleName": "PSAvoidUsingPlainTextForPassword",
+    "Severity": "Warning",
+    "File": "/tmp/claude-0/s/135239013561/scratchpad/all new/a [1].ps1",
+    "Line": 1,
+    "Message": "Parameter '$Password' should not use String type but either SecureString or PSCredential, otherwise it increases the chance to expose this sensitive information."
+  }
+]

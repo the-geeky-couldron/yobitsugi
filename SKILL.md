@@ -3,7 +3,7 @@ name: yobitsugi
 description: |
   Use this skill when the user asks to scan a repository for security vulnerabilities,
   audit code for CVEs or hardcoded secrets, run SAST/SCA tools (bandit, semgrep, osv-scanner,
-  pip-audit, eslint, npm audit, gosec, hadolint, zizmor, etc.), or generate patches for known
+  pip-audit, eslint, npm audit, gosec, hadolint, zizmor, sobelow, etc.), or generate patches for known
   vulnerabilities. Also trigger when the user says things like "find security bugs in
   this project", "check for SQL injection", "audit dependencies", "fix the high-severity
   findings", or "review this repo before deployment". Do NOT use for general code review,
@@ -112,7 +112,7 @@ which scanners ran and which were skipped.
 
 `--ephemeral-tools` covers the pip scanners, eslint, trufflehog, osv-scanner and
 hadolint. Scanners that need another runtime (gosec, govulncheck, brakeman,
-bundler-audit, cargo-audit, cppcheck, spotbugs) are reported as
+bundler-audit, cargo-audit, cppcheck, spotbugs, sobelow, psscriptanalyzer) are reported as
 `skipped_missing_tool` if absent: say so, and ask whether to install them.
 
 **A failed scanner is not a clean result.** If the output lists FAILED scanners,

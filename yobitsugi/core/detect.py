@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -86,6 +87,19 @@ EXTENSIONS: dict[str, str] = {
     ".dart": "Dart",
     ".ex": "Elixir",
     ".exs": "Elixir",
+    ".sol": "Solidity",
+    ".ml": "OCaml",
+    ".mli": "OCaml",
+    ".clj": "Clojure",
+    ".cljs": "Clojure",
+    ".cljc": "Clojure",
+    ".hs": "Haskell",
+    ".cabal": "Haskell",
+    ".r": "R",
+    ".ps1": "PowerShell",
+    ".psm1": "PowerShell",
+    ".psd1": "PowerShell",
+    ".bicep": "Bicep",
 }
 
 # Filename-based (no extension) hints.
@@ -109,6 +123,10 @@ FILENAMES: dict[str, str] = {
     "mix.lock": "Elixir",
     "pubspec.lock": "Dart",
     "packages.lock.json": "C#",
+    "packages.config": "C#",
+    "stack.yaml.lock": "Haskell",
+    "cabal.project.freeze": "Haskell",
+    "renv.lock": "R",
 }
 
 # Never scanned: VCS metadata, virtualenvs, dependency trees, caches, build output.
@@ -143,6 +161,8 @@ SKIP_DIRS: frozenset[str] = frozenset(
         ".gradle",
         ".terraform",
         ".dart_tool",
+        ".stack-work",
+        "dist-newstyle",
         ".idea",
         ".vscode",
         "coverage",
@@ -155,6 +175,11 @@ SKIP_DIRS: frozenset[str] = frozenset(
 MAX_FILE_BYTES = 5_000_000
 
 
+# Downloaded or generated code whose directory name is too common to skip
+# everywhere: skipped only next to the file that gives it that meaning.
+SKIP_BESIDE = {"mix.exs": {"deps", "_build"}, "renv.lock": {"renv"}}
+
+
 def iter_files(root: Path, extra_skip: Iterable[Path] = ()) -> Iterator[Path]:
     """Yield every regular, non-symlink file under `root`, pruning SKIP_DIRS.
 
@@ -163,10 +188,13 @@ def iter_files(root: Path, extra_skip: Iterable[Path] = ()) -> Iterator[Path]:
     """
     skip = {Path(p).resolve() for p in extra_skip}
     for dirpath, dirnames, filenames in os.walk(root):
+        beside = {d for marker in SKIP_BESIDE.keys() & set(filenames) for d in SKIP_BESIDE[marker]}
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if d not in SKIP_DIRS and (not skip or (Path(dirpath) / d).resolve() not in skip)
+            if d not in SKIP_DIRS
+            and d not in beside
+            and (not skip or (Path(dirpath) / d).resolve() not in skip)
         )
         for fn in sorted(filenames):
             full = Path(dirpath) / fn
@@ -178,13 +206,20 @@ def iter_files(root: Path, extra_skip: Iterable[Path] = ()) -> Iterator[Path]:
             yield full
 
 
-def _looks_like_kubernetes(path: Path) -> bool:
+def _yaml_dialect(path: Path) -> str | None:
+    """What a YAML file configures, judging by its first 4 KiB."""
     try:
         with path.open("rb") as f:
             head = f.read(4096)
     except OSError:
-        return False
-    return b"apiVersion:" in head and b"kind:" in head
+        return None
+    if b"apiVersion:" in head and b"kind:" in head:
+        return "Kubernetes"
+    if b"AWSTemplateFormatVersion" in head or re.search(rb"Type:\s*[\"']?AWS::", head):
+        return "CloudFormation"
+    if re.search(rb"^-?\s*hosts:", head, re.M) and re.search(rb"^\s+(tasks|roles):", head, re.M):
+        return "Ansible"
+    return None
 
 
 def classify(path: Path, root: Path) -> list[str]:
@@ -198,8 +233,10 @@ def classify(path: Path, root: Path) -> list[str]:
         parent = path.relative_to(root).parent.as_posix()
         if parent == ".github/workflows" or name in ("action.yml", "action.yaml"):
             langs.append("GitHub Actions")
-        elif _looks_like_kubernetes(path):
-            langs.append("Kubernetes")
+        elif name == ".gitlab-ci.yml":
+            langs.append("GitLab CI")
+        elif dialect := _yaml_dialect(path):
+            langs.append(dialect)
     return langs
 
 

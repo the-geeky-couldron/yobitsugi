@@ -99,7 +99,7 @@ which scanners ran and which were skipped.
 
 `--ephemeral-tools` covers the pip scanners, eslint, trufflehog, osv-scanner and
 hadolint. Scanners that need another runtime (gosec, govulncheck, brakeman,
-bundler-audit, cargo-audit, cppcheck, spotbugs) are reported as
+bundler-audit, cargo-audit, cppcheck, spotbugs, sobelow, psscriptanalyzer) are reported as
 `skipped_missing_tool` if absent: say so, and ask whether to install them.
 
 **A failed scanner is not a clean result.** If the output lists FAILED scanners,

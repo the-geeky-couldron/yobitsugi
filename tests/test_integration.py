@@ -37,6 +37,30 @@ FILES = {
         'package main\n\nimport (\n\t"os"\n\t"os/exec"\n)\n\n'
         'func main() {\n\t_ = exec.Command("sh", "-c", os.Args[1]).Run()\n}\n'
     ),
+    "a [1].ps1": "param([string]$x)\nInvoke-Expression $x\n",
+    "phx/mix.exs": (
+        "defmodule U.MixProject do\n  use Mix.Project\n"
+        '  def project, do: [apps_path: "apps", version: "0.1.0"]\nend\n'
+    ),
+    "phx/apps/a/mix.exs": (
+        "defmodule A.MixProject do\n  use Mix.Project\n"
+        '  def project, do: [app: :a, version: "0.1.0"]\nend\n'
+    ),
+    "phx/apps/a/lib/a.ex": "defmodule A do\n  def f(x), do: Code.eval_string(x)\nend\n",
+    "r/renv.lock": json.dumps(
+        {
+            "R": {"Version": "4.2.0"},
+            "Packages": {
+                "commonmark": {
+                    "Package": "commonmark",
+                    "Version": "1.7",
+                    "Source": "Repository",
+                    "Repository": "CRAN",
+                }
+            },
+        }
+    ),
+    "hs/cabal.project.freeze": "constraints: any.aeson ==1.4.0.0\n",
     "package.json": '{"name":"d","version":"1.0.0","dependencies":{"lodash":"4.17.4"}}\n',
     "package-lock.json": json.dumps(
         {
@@ -68,9 +92,11 @@ EXPECTED = {
     "eslint": ("web.ts", "security/detect-eval-with-expression"),
     "zizmor": (".github/workflows/x.yml", "template-injection"),
     "gosec": ("svc/main.go", "G204"),
+    "psscriptanalyzer": ("a [1].ps1", "PSAvoidUsingInvokeExpression"),
+    "sobelow": ("phx/apps/a/lib/a.ex", "RCE.CodeModule"),
     "trufflehog": ("creds.txt", "Github"),
 }
-BINARIES = {"npm-audit": "npm"}
+BINARIES = {"npm-audit": "npm", "psscriptanalyzer": "pwsh"}
 
 
 @pytest.fixture(scope="module")
@@ -131,6 +157,16 @@ def test_scanner_reports_its_known_issue(result: dict, name: str) -> None:
     ]
     assert hits, [(f["file"], f["rule_id"]) for f in result["findings"] if name in f["tools"]]
     assert hits[0]["remediation_hint"]
+
+
+@pytest.mark.parametrize(
+    ("manifest", "package"),
+    [("r/renv.lock", "commonmark"), ("hs/cabal.project.freeze", "aeson")],
+)
+def test_osv_scanner_reads_the_lockfile(result: dict, manifest: str, package: str) -> None:
+    if tools.which("osv-scanner") is None:
+        pytest.skip("osv-scanner is not installed")
+    assert (manifest, package) in {(f["manifest"], f["package"]) for f in result["findings"]}
 
 
 def test_virtualenvs_are_excluded(result: dict) -> None:

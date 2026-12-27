@@ -96,6 +96,13 @@ class TestRunOne:
         rep = scan.run_one(py(code, not_applicable_if="is not pinned"), ctx_for(repo))
         assert rep["status"] == "not_applicable" and not scan.is_complete(rep)
 
+    def test_missing_part_of_a_tool_is_a_missing_tool(self, repo: Path) -> None:
+        code = "import sys; sys.exit('X module is not installed')"
+        scanner = py(code, missing_if="X module is not", install={"hint": "get X"})
+        rep = scan.run_one(scanner, ctx_for(repo))
+        assert (rep["status"], rep["install_hint"]) == ("skipped_missing_tool", "get X")
+        assert not scan.is_complete(rep)
+
     def test_one_failed_run_fails_the_scanner(self, repo: Path) -> None:
         for d in ("a", "b"):
             (repo / d).mkdir()
@@ -148,10 +155,31 @@ class TestBuildCommand:
         monkeypatch.setenv("YOBITSUGI_SEMGREP_CONFIG", "a.yml, b.yml")
         assert scan._semgrep_configs([]) == ["--config", "a.yml", "--config", "b.yml"]
 
-    def test_semgrep_adds_rules_for_scala(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        ("name", "pack"),
+        [
+            ("b.scala", "p/scala"),
+            ("b.sol", "p/smart-contracts"),
+            ("b.swift", "p/mobsfscan"),
+            ("b.kt", "p/mobsfscan"),
+            ("b.rs", "p/rust"),
+            ("b.cs", "p/csharp"),
+            ("b.php", "p/php"),
+        ],
+    )
+    def test_semgrep_adds_language_rules(
+        self, monkeypatch: pytest.MonkeyPatch, name: str, pack: str
+    ) -> None:
         monkeypatch.delenv("YOBITSUGI_SEMGREP_CONFIG", raising=False)
-        assert "p/scala" not in scan._semgrep_configs([Path("a.py")])
-        assert "p/scala" in scan._semgrep_configs([Path("a.py"), Path("b.scala")])
+        assert pack not in scan._semgrep_configs([Path("a.py")])
+        assert pack in scan._semgrep_configs([Path("a.py"), Path(name)])
+
+    def test_sobelow_umbrella(self, repo: Path) -> None:
+        cmd = {"command": ["{sobelow_workspace}"]}
+        (repo / "mix.exs").write_text("[app: :a]")
+        assert scan.build_command(cmd, Run(repo), ctx_for(repo), repo) == []
+        (repo / "mix.exs").write_text('[apps_path: "apps"]')
+        assert scan.build_command(cmd, Run(repo), ctx_for(repo), repo) == ["--workspace"]
 
     def test_semgrep_scans_dotenv_files(self, repo: Path) -> None:
         cmd = scan.build_command(
