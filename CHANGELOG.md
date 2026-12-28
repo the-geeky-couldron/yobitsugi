@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 — 2026-12-28
 
 ### Added
 - **Languages:** Solidity, OCaml and Clojure (semgrep), PowerShell (PSScriptAnalyzer), and the dependencies of Haskell and R projects (osv-scanner).
