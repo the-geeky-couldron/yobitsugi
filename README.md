@@ -129,7 +129,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v7
-  - uses: the-geeky-couldron/yobitsugi@v1.1.0
+  - uses: the-geeky-couldron/yobitsugi@v1.2.0
     with:
       fail-on: high        # critical, high, medium, low or never
       strict: true         # also fail if a scanner could not complete
